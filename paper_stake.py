@@ -4,12 +4,13 @@ from decimal import Decimal, ROUND_DOWN, ROUND_UP
 from autonomy import number
 
 FRACTION = Decimal("0.03")
+DUAL_FRACTION = Decimal("0.015")
 CENT = Decimal("0.01")
 SHARE_STEP = Decimal("0.000001")
 FEE_STEP = Decimal("0.00001")
 
 
-def capital_and_stake(db):
+def capital_and_stake(db, fraction=FRACTION):
     """Capital = efectivo + costo de posiciones pendientes, sin revaloración."""
     account = db.execute("SELECT cash FROM account WHERE id=1").fetchone()
     if account is None:
@@ -20,7 +21,19 @@ def capital_and_stake(db):
     if cash < 0 or any(cost <= 0 for cost in costs):
         raise ValueError("Capital contable inválido")
     capital = cash + sum(costs, Decimal(0))
-    return capital, (capital * FRACTION).quantize(CENT, rounding=ROUND_DOWN)
+    return capital, (capital * fraction).quantize(CENT, rounding=ROUND_DOWN)
+
+
+def shared_interval_budget(db, start):
+    """Ambas compras usan el mismo capital antes de ejecutar el primer lado."""
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT capital,stake FROM interval_budget WHERE start=?",(start,)).fetchone()
+        if row is None:
+            capital, stake = capital_and_stake(db,DUAL_FRACTION)
+            db.execute("INSERT INTO interval_budget VALUES(?,?,?)",(start,str(capital),str(stake)))
+            return capital, stake
+        return number(row[0]),number(row[1])
 
 
 def fee_rate(raw):
@@ -37,15 +50,16 @@ def fee_rate(raw):
     return rate
 
 
-def size_for_budget(raw, book, limit, budget, allow_minimum=False):
+def size_for_budget(raw, book, limit, budget, allow_minimum=False, *, fraction=FRACTION):
     """Invierte el presupuesto o el mínimo de participaciones si se autoriza.
 
     Redondea participaciones hacia abajo a seis decimales y comisión total hacia
     arriba a cinco. Un residuo inferior a un centavo es solo redondeo de tamaño;
     la falta de profundidad, los mínimos o una tarifa desconocida rechazan el
-    intento. allow_minimum permite superar el 3% exclusivamente por el mínimo.
+    intento. allow_minimum permite superar el objetivo exclusivamente por el mínimo.
     """
     limit, budget = number(limit), number(budget)
+    percent = format((fraction*100).normalize(),"f")+"%"
     if not 0 < limit < 1 or budget <= 0 or budget != budget.quantize(CENT):
         raise ValueError("Presupuesto o precio límite inválido")
     minimum = max(number(book["min_order_size"]), number(raw["orderMinSize"]))
@@ -88,7 +102,7 @@ def size_for_budget(raw, book, limit, budget, allow_minimum=False):
     adjusted = False
     if quantity < minimum:
         if not allow_minimum:
-            raise ValueError("El 3% no alcanza el mínimo de participaciones del mercado")
+            raise ValueError(f"El {percent} no alcanza el mínimo de participaciones del mercado")
         low = int((minimum/SHARE_STEP).to_integral_value(rounding=ROUND_UP))
         quantity = Decimal(low)*SHARE_STEP
         gross, fees = quote(low)
@@ -99,7 +113,7 @@ def size_for_budget(raw, book, limit, budget, allow_minimum=False):
     # Solo tolerar el residuo inevitable de una microunidad de participaciones
     # y del redondeo de comisión; no un llenado parcial por falta de profundidad.
     if total <= 0 or budget-total > FEE_STEP+2*SHARE_STEP:
-        raise ValueError("No hay liquidez para invertir el 3% completo")
+        raise ValueError(f"No hay liquidez para invertir el {percent} completo")
     return {"shares": str(quantity), "fees": str(fees), "total_cost": str(total),
             "stake_budget": str(budget), "gross": str(gross), "minimum_adjusted": adjusted}
 

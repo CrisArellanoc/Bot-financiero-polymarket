@@ -8,6 +8,7 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
+from paper_db import BTC
 
 
 class RemoteModelError(ValueError):
@@ -145,24 +146,26 @@ class _Endpoint:
 
 
 class RemoteLaya:
-    def __init__(self, endpoint, protocol):
+    def __init__(self, endpoint, protocol, asset=BTC):
         self.endpoint = endpoint
         self.protocol = protocol
+        self.asset = asset
         self.name = endpoint.model or "Laya System One"
 
     @classmethod
-    def from_env(cls, settings):
+    def from_env(cls, settings, asset=BTC):
         protocol = settings.get("LAYA_API_FORMAT", "systemone").strip().lower()
         if protocol not in ("workspace", "systemone", "chat"):
             raise RemoteModelError("LAYA_API_FORMAT admite workspace, systemone o chat")
-        return cls(_Endpoint.from_settings(settings, "LAYA", require_model=protocol == "chat"), protocol)
+        return cls(_Endpoint.from_settings(settings, "LAYA", require_model=protocol == "chat"), protocol,asset)
 
     def predict(self, values):
         from laya_shadow import make_state, QUESTION
         state = make_state(values)
+        questions = {"up":{**QUESTION["up"],"instructions":QUESTION["up"]["instructions"].replace("Bitcoin",self.asset.name)}}
         if self.protocol in ("workspace", "systemone"):
             payload = {"state": state["document"] if self.protocol == "workspace" else state,
-                       "questions": QUESTION}
+                       "questions": questions}
             if self.endpoint.model:
                 payload["model"] = self.endpoint.model
             response = self.endpoint.request(self.endpoint.url, payload)
@@ -171,7 +174,7 @@ class RemoteLaya:
             except (KeyError, TypeError):
                 raise RemoteModelError("Laya System One omitió answers.up.noul") from None
         else:
-            instruction = (QUESTION["up"]["instructions"] +
+            instruction = (questions["up"]["instructions"] +
                            ' Respond only with JSON {"p_up": NUMBER}, a score between 0 and 1.')
             answer = self.endpoint.chat(instruction, state).get("p_up")
         if type(answer) not in (int, float) or not 0 <= answer <= 1 or not math.isfinite(answer):
@@ -180,13 +183,14 @@ class RemoteLaya:
 
 
 class RemoteSupervisor:
-    def __init__(self, endpoint):
+    def __init__(self, endpoint, asset=BTC):
         self.endpoint = endpoint
+        self.asset = asset
         self.name = endpoint.model or "Supervisor remoto (automático)"
 
     @classmethod
-    def from_env(cls, settings):
-        return cls(_Endpoint.from_settings(settings, "SUPERVISOR", require_model=False))
+    def from_env(cls, settings, asset=BTC):
+        return cls(_Endpoint.from_settings(settings, "SUPERVISOR", require_model=False),asset)
 
     def explain(self, evidence, timeout=None):
         from local_observer import INSTRUCTIONS, validate_note, note_schema
@@ -200,7 +204,7 @@ class RemoteSupervisor:
         if remaining <= 0:
             raise RemoteModelTimeout("Se agotó el plazo del supervisor remoto")
         endpoint = replace(self.endpoint,timeout=remaining)
-        instruction = INSTRUCTIONS + ' Devuelve solo JSON con los campos "estado", "principal" y "secundario".'
+        instruction = INSTRUCTIONS.replace("BTC",self.asset.symbol) + ' Devuelve solo JSON con los campos "estado", "principal" y "secundario".'
         note = endpoint.chat(instruction, evidence, note_schema(evidence))
         try:
             return validate_note(note, evidence)

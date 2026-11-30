@@ -4,6 +4,7 @@ import json
 import sqlite3
 import time
 import service_status
+from paper_db import BTC, asset_for
 from urllib.error import URLError
 from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler, Request
 
@@ -114,7 +115,7 @@ def status(db, model, detail, state="waiting", success=False):
     service_status.record(db, "supervisor", state, detail, success)
 
 
-def next_evidence(db, now):
+def next_evidence(db, now, asset=BTC):
     # Agrupa mensajes del mismo intervalo. Prioriza la actividad más reciente tras una pausa.
     row = db.execute("""SELECT start,max(id) AS last FROM trace
         WHERE at >= ? GROUP BY start
@@ -126,7 +127,7 @@ def next_evidence(db, now):
     messages = db.execute("""SELECT source,target,message,payload FROM trace
         WHERE start=? AND id<=? ORDER BY id DESC LIMIT 8""", (start, through)).fetchall()
     forecast = db.execute("SELECT p,version,decision,winner FROM forecasts WHERE start=?", (start,)).fetchone()
-    evidence = {"mercado": f"btc-updown-5m-{start}", "modo": "simulación",
+    evidence = {"mercado": asset.slug(start), "modo": "simulación",
                 "mensajes": [{"ref": f"E{i}", "hecho": event_fact(src, dst, msg, json.loads(data))}
                              for i, (src, dst, msg, data) in enumerate(reversed(messages))]}
     if forecast:
@@ -135,6 +136,7 @@ def next_evidence(db, now):
 
 
 def observe(path, model, stop, remote=None, *, opening_deadline=0):
+    asset = asset_for(path)
     with closing(sqlite3.connect(path, timeout=10)) as db:
         status(db, model, "Esperando actividad")
         if remote:
@@ -147,7 +149,7 @@ def observe(path, model, stop, remote=None, *, opening_deadline=0):
                 if remote and now-last_check >= 60:
                     health_event(db, now)
                     last_check = now
-                pending = next_evidence(db, now)
+                pending = next_evidence(db,now,asset)
                 if not pending:
                     delay = 4
                     continue

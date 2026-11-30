@@ -4,6 +4,7 @@ import json
 import sqlite3
 import time
 from contextlib import closing
+import paper_db
 
 
 def canonical(value):
@@ -60,7 +61,8 @@ def verify(db):
 
 
 def export(path,start=None):
-    with closing(sqlite3.connect(path,timeout=3)) as db:
+    asset = paper_db.asset_for(path)
+    with closing(paper_db.connect(path,timeout=3,read_only=True)) as db:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
         clause,args = (" WHERE start=?",(start,)) if start is not None else ("",())
@@ -94,9 +96,9 @@ def export(path,start=None):
                 if row.get("completed_at") is not None:
                     consistent &= bool(replies and replies[-1]["payload"].get("completed_at")==row["completed_at"])
         attempts = [dict(r) for r in db.execute("SELECT * FROM bet_attempts"+clause+" ORDER BY id",args)]
-        orders = [dict(r) for r in db.execute("SELECT * FROM orders"+
-                  (" WHERE market_id=?" if start is not None else ""),
-                  (f"btc-updown-5m-{start}",) if start is not None else ())]
+        orders = [dict(r) for r in db.execute("SELECT * FROM orders WHERE "+
+                  ("market_id=?" if start is not None else "market_id GLOB ?"),
+                  (asset.slug(start) if start is not None else asset.prefix+"*",))]
         resolutions = [dict(r) for r in db.execute("SELECT start,winner,labeled FROM forecasts"+clause,args)]
         receipts_valid = True
         for attempt in attempts:
@@ -104,7 +106,7 @@ def export(path,start=None):
             if attempt["status"] != "pending":
                 receipts_valid &= bool(receipts and receipts[-1]["hash"]==attempt["audit_hash"] and
                                        receipts[-1]["payload"]["status"]==attempt["status"])
-            order = next((r for r in orders if r["market_id"]==f"btc-updown-5m-{attempt['start']}"),None)
+            order = next((r for r in orders if r["market_id"]==asset.slug(attempt["start"])),None)
             if attempt["status"]=="filled_paper":
                 receipts_valid &= bool(order and order["cost"]==attempt["actual_cost"] and
                                        order["outcome"]==attempt["outcome"])
@@ -112,7 +114,7 @@ def export(path,start=None):
                 settlements = [e for e in events if e["start"]==attempt["start"] and e["kind"] in ("settlement","early_sale")]
                 receipts_valid &= bool(settlements and all(settlements[-1]["payload"][k]==order[k]
                                            for k in ("cost","payout","pnl","settled_at")))
-        return dict(mode="paper",chain_verified=verify(db),decision_hashes_verified=bool(consistent),
+        return dict(mode="paper",asset=asset.symbol,chain_verified=verify(db),decision_hashes_verified=bool(consistent),
                     receipts_verified=bool(receipts_valid),audit_coverage="recorded" if attempts else "no_remote_receipt",
                     explanation="Cadena SHA-256 local: detecta modificaciones; no es una firma externa ni prueba de órdenes reales.",
                     events=events,decisions=decisions,attempts=attempts,orders=orders,resolutions=resolutions)

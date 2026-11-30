@@ -49,9 +49,9 @@ def array(value, field):
 
 
 def inspect_market(event, slug):
-    match = re.fullmatch(r"btc-updown-5m-(\d+)", slug)
+    match = re.fullmatch(r"(?:btc|eth)-updown-5m-(\d+)", slug)
     if not match:
-        raise DataError("Se requiere el slug btc-updown-5m-<timestamp>")
+        raise DataError("Se requiere el slug de BTC o ETH de cinco minutos")
     if not isinstance(event, dict) or event.get("slug") != slug:
         raise DataError("El evento no coincide con el solicitado")
     candidates = [m for m in event.get("markets", []) if isinstance(m, dict) and m.get("slug") == slug]
@@ -144,7 +144,7 @@ def main():
     args = parser.parse_args()
     slug = args.slug or f"btc-updown-5m-{int(time.time()) // 300 * 300}"
     # Validar antes de construir una URL.
-    if not re.fullmatch(r"btc-updown-5m-\d+", slug):
+    if not re.fullmatch(r"(?:btc|eth)-updown-5m-\d+", slug):
         parser.error("Slug BTC 5m inválido")
     try:
         result = capture(slug)

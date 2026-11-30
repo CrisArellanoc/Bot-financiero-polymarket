@@ -197,7 +197,7 @@
         display: block;
       }
       #chart,
-      #btcChart {
+      #btcChart, #chartPeer, #btcChartPeer {
         height: 300px;
         margin: 16px 0 5px;
       }
@@ -206,6 +206,11 @@
         gap: 34px;
         flex-wrap: wrap;
         margin-top: 20px;
+      }
+      .layout.dual-layout { grid-template-columns: minmax(0,1fr); }
+      .dual-layout #assetCharts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
+      @media (max-width: 960px) {
+        .dual-layout #assetCharts { grid-template-columns:minmax(0,1fr); }
       }
       .chart-values small {
         font-size: 0.8rem;
@@ -217,13 +222,13 @@
         letter-spacing: -0.04em;
         font-variant-numeric: tabular-nums;
       }
-      #marketPrice {
+      #marketPrice, #marketPricePeer {
         color: #ffa513;
       }
-      #forecastPrice {
+      #forecastPrice, #forecastPricePeer {
         color: #94b9ff;
       }
-      #yahooPrice {
+      #yahooPrice, #yahooPricePeer {
         color: #d4a3ff;
       }
       .legend {
@@ -716,7 +721,7 @@
       </div>
       <div class="bet-drawer-body">
         <div class="bet-budget">
-          <small>Objetivo · 3% del capital; se ajusta al mínimo válido</small
+          <small id="stakeTargetLabel">Objetivo · 3% del capital con ajuste al mínimo válido</small
           ><strong id="nextStake">—</strong>
           <p id="stakeCapital" class="muted"></p>
         </div>
@@ -726,7 +731,7 @@
     <main>
       <header>
         <div>
-          <div class="brand">BTC / POLYMARKET</div>
+          <div id="brand" class="brand">BTC / POLYMARKET</div>
           <h1 id="paperModeTitle">Terminal de simulación</h1>
         </div>
         <div class="stack" style="text-align: right">
@@ -738,6 +743,12 @@
       </header>
       <section class="bar">
         <span id="health" role="status">Conectando con el agente…</span>
+        <label id="assetViewLabel" hidden>Análisis e historial
+          <select id="assetView">
+            <option value="BTC">BTC</option>
+            <option value="ETH">ETH</option>
+          </select>
+        </label>
         <label
           >Intervalo
           <select id="window">
@@ -745,6 +756,7 @@
           </select></label
         >
       </section>
+      <p id="portfolioCut" class="muted" hidden></p>
       <section class="bar" aria-label="Control de pérdidas simuladas">
         <label><input type="checkbox" id="dailyLossToggle" checked> Aplicar presupuesto diario de pérdidas</label>
         <span id="dailyLossState" role="status"></span>
@@ -763,10 +775,11 @@
         </div>
         <button id="paperExitButton" type="button" disabled>Tomar ganancia simulada</button>
       </section>
-      <section class="layout">
-        <article>
+      <section class="layout" id="marketLayout">
+        <div id="assetCharts">
+        <article id="marketChartPanel">
           <div class="bar">
-            <h2>BTC / USD · Mercado de 5 minutos</h2>
+            <h2 id="marketChartTitle">BTC / USD · Mercado de 5 minutos</h2>
             <strong id="windowTimer" aria-label="Tiempo restante">—</strong><small id="interval"></small
             ><a id="marketReferenceLink" class="audit-link" target="_blank" rel="noopener"
               >Ver este intervalo en Polymarket</a
@@ -819,8 +832,9 @@
             <p id="layaSignal" class="section-note"></p>
           </details>
         </article>
+        </div>
         <article class="stack">
-          <h2>Decisión del LLM remoto</h2>
+          <h2 id="modelDecisionTitle">Decisión del LLM remoto</h2>
           <div id="signal" class="signal">—</div>
           <p id="decision"></p>
           <p id="origin" class="muted"></p>
@@ -837,7 +851,7 @@
         </article>
       </section>
       <section class="bar">
-        <h2>Red de comunicación</h2>
+        <h2 id="flowTitle">Red de comunicación</h2>
         <button type="button" id="replayFlow">Reproducir eventos</button>
       </section>
       <p class="section-note">
@@ -878,7 +892,7 @@
           <small id="observerStatus"></small>
         </article>
       </section>
-      <section><h2>Ventas anticipadas simuladas</h2><p>Últimas 200 ventas · <a href="/api/audit" target="_blank">Consultar historial completo</a></p><div id="earlySales"></div></section>
+      <section><h2 id="earlySalesTitle">Ventas anticipadas simuladas</h2><p>Últimas 200 ventas · <a id="salesAuditLink" href="/api/audit" target="_blank" rel="noopener">Consultar historial completo</a></p><div id="earlySales"></div></section>
       <section id="evaluationPanel">
         <article class="stack">
           <div class="bar">
@@ -1067,6 +1081,7 @@
               <thead>
                 <tr>
                   <th>Mercado</th>
+                  <th>Activo</th>
                   <th>Lado</th>
                   <th>Costo USD</th>
                   <th>Oferta de compra ¢</th>
@@ -1114,8 +1129,10 @@
           this.moneyAxis = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" })
           this.motion = window.matchMedia("(prefers-reduced-motion: reduce)")
           this.svg.replaceChildren()
+          const svgId = svg.id || (usd ? "btc" : "market")
+          const gradientId = svgId + "-fill"
           const gradient = this.add("linearGradient", {
-            id: usd ? "btc-fill" : "market-fill",
+            id: gradientId,
             x1: "0",
             y1: "0",
             x2: "0",
@@ -1134,7 +1151,7 @@
             }),
           )
           this.axes = this.add("g", {})
-          const clipId = usd ? "btc-trace-clip" : "market-trace-clip"
+          const clipId = svgId + "-trace-clip"
           const clip = this.add("clipPath", { id: clipId })
           this.reveal = this.element("rect", {})
           clip.append(this.reveal)
@@ -1142,7 +1159,7 @@
           this.trace = this.element("g", {})
           clipped.append(this.trace)
           this.area = this.element("path", {
-            fill: usd ? "url(#btc-fill)" : "url(#market-fill)",
+            fill: "url(#" + gradientId + ")",
           })
           this.line = this.element("path", {
             fill: "none",
@@ -1500,6 +1517,7 @@
           }
           this.alias = {
             "Polymarket BTC": "market",
+            "Polymarket ETH": "market",
             Coinbase: "coinbase",
             CLOB: "market",
             Gamma: "market",
@@ -1774,10 +1792,13 @@
             root.append(node("p", "Esperando mensajes de este intervalo.", "event muted"))
         }
         update(s) {
-          const first = this.focus !== s.focus
+          const scope = s.view_asset ?? s.asset ?? "BTC"
+          const symbol = s.asset ?? "BTC"
+          const first = this.focus !== s.focus || this.scope !== scope
           if (first) {
             this.cancel()
             this.focus = s.focus
+            this.scope = scope
             this.seen.clear()
             this.selection = null
             el("clearFlow").hidden = true
@@ -1811,11 +1832,11 @@
           const btcQuote = btc.quotes.at(-1)
           if (s.focus === s.current && btcQuote)
             this.messages.push({
-              key: "btc-" + btcQuote.ts,
+              key: symbol + "-" + btcQuote.ts,
               at: btcQuote.seen,
-              source: btc.spot ? "Coinbase" : "Polymarket BTC",
+              source: btc.spot ? "Coinbase" : "Polymarket " + symbol,
               target: "Monitor",
-              message: btc.spot ? "BTC/USD spot recibido" : "BTC/USD · Chainlink TWAP 60 s recibido",
+              message: btc.spot ? symbol + "/USD spot recibido" : symbol + "/USD · Chainlink TWAP 60 s recibido",
               payload: { price: btcQuote.price, source: btcQuote.source, timestamp: btcQuote.ts },
             })
           for (const note of s.notes ?? [])
@@ -1832,6 +1853,7 @@
           for (const e of this.messages) this.seen.add(e.key)
           this.paintList()
           const states = Object.fromEntries((s.services ?? []).map((item) => [item.service, item]))
+          this.nodes.coinbase.sub.textContent = symbol + "/USD spot"
           for (const [id, service] of [
             ["market", "polymarket"],
             ["coinbase", "coinbase"],
@@ -1912,6 +1934,13 @@
         return value !== 0 && Math.abs(value) < .01
           ? value.toFixed(12).replace(/0+$/, "") + " USD" : money(value)
       }
+      function auditPath(s, asset, start) {
+        const scope = s.archive ? s.view_asset : asset || s.asset
+        const parts = []
+        if (scope) parts.push("asset=" + encodeURIComponent(scope))
+        if (start != null) parts.push("start=" + encodeURIComponent(start))
+        return "/api/audit" + (parts.length ? "?" + parts.join("&") : "")
+      }
       class BetPanel {
         constructor() {
           this.dialog = el("betDrawer")
@@ -1938,12 +1967,17 @@
         update(s) {
           const portfolio = s.portfolio,
             records = [...(s.bet_attempts ?? [])].sort((a, b) => (b.id ?? b.at) - (a.id ?? a.at))
+          const scope = s.view_asset ?? s.asset ?? "BTC"
+          const fraction = portfolio?.stake_fraction ?? .03
+          const percentage = Number((fraction * 100).toFixed(2)).toLocaleString("es-MX") + " %"
           const target =
             portfolio?.next_stake ??
             (portfolio?.capital_realized != null
-              ? Math.floor(portfolio.capital_realized * 3) / 100
+              ? Math.floor(portfolio.capital_realized * fraction * 100) / 100
               : null)
           set("nextStake", target == null ? "—" : money(target))
+          set("stakeTargetLabel", "Objetivo · " + percentage + (s.dual && !s.archive ? " por activo" : " del capital") +
+            " con ajuste al mínimo válido")
           set(
             "stakeCapital",
             portfolio
@@ -1958,11 +1992,13 @@
             stamp = latest
               ? `${latest.id}/${latest.status}/${latest.actual_cost}/${latest.reason}/${latest.exit_manual ? latest.settled_pnl : ""}`
               : "empty"
-          const known = this.seen !== null,
+          const known = this.seen !== null && this.scope === scope,
             changed = this.seen !== stamp
           this.seen = stamp
-          if (this.lastList !== JSON.stringify(records)) {
-            this.lastList = JSON.stringify(records)
+          this.scope = scope
+          const listKey = scope + JSON.stringify(records)
+          if (this.lastList !== listKey) {
+            this.lastList = listKey
             el("betAttempts").replaceChildren()
             for (const record of records) {
               const executed = ["executed", "filled_paper", "filled", "accepted"].includes(
@@ -1996,9 +2032,12 @@
               const details = node("dl")
               for (const [label, value] of [
                 ["Mercado", local(record.start, true)],
+                ["Activo", record.asset ?? s.asset ?? "BTC"],
                 ["Lado", record.outcome ?? "—"],
                 ["Capital al decidir", record.capital == null ? "—" : money(record.capital)],
-                ["Presupuesto aplicado · 3% o mínimo", record.stake == null ? "—" : money(record.stake)],
+                ["Objetivo · " + percentage, record.target_stake != null ? money(record.target_stake) :
+                  record.capital == null ? "—" : money(Math.floor(Number(record.capital) * fraction * 100 + 1e-8) / 100)],
+                ["Presupuesto aplicado", record.stake == null ? "—" : money(record.stake)],
                 [
                   "Costo confirmado",
                   executed && record.actual_cost != null ? money(record.actual_cost) : "—",
@@ -2025,7 +2064,7 @@
                   audit.append(node("p", label), node("code", value))
                 }
               const auditLink = node("a", "Consultar datos, decisión y confirmación", "audit-link")
-              auditLink.href = "/api/audit?start=" + encodeURIComponent(record.start)
+              auditLink.href = auditPath(s, record.asset, record.start)
               auditLink.target = "_blank"
               auditLink.rel = "noopener"
               audit.append(auditLink)
@@ -2058,15 +2097,33 @@
                 ? "Apuesta no realizada"
                 : "Apuesta por confirmar"
             : "Apuestas simuladas"
-          if (known && changed && latest && !document.hidden) this.open()
+          if (known && changed && latest && !s.archive && !document.hidden) this.open()
         }
       }
       const betPanel = new BetPanel()
-      const marketChart = new MarketChart(el("chart"))
-      const btcChart = new MarketChart(el("btcChart"), true)
+      const chartTemplate = el("marketChartPanel").cloneNode(true)
       const flowMap = new FlowMap(el("network"))
-      let btcFeedUnavailable = false
-      function chart(s) {
+      const panels = new Map()
+      function chartPanel(key) {
+        if (!panels.has(key)) {
+          const suffix = key === "primary" ? "" : "Peer"
+          const root = suffix ? chartTemplate.cloneNode(true) : el("marketChartPanel")
+          if (suffix) {
+            root.id += suffix
+            root.querySelectorAll("[id]").forEach(el => { el.id += suffix })
+            el("assetCharts").append(root)
+          }
+          const get = id => el(id + suffix)
+          panels.set(key,{
+            root,get,marketChart:new MarketChart(get("chart")),spotChart:new MarketChart(get("btcChart"),true),
+            feedUnavailable:false,timerEnd:null,
+          })
+        }
+        return panels.get(key)
+      }
+      function chart(s, panel) {
+        const el = panel.get, set = (id, value) => (el(id).textContent = value)
+        const symbol = s.asset ?? "BTC"
         const btc = s.btc ?? {},
           series = btcSeries(s),
           lastBtc = series.quotes.at(-1),
@@ -2079,11 +2136,18 @@
                 minimumFractionDigits: 2,
                 maximumFractionDigits: 2,
               })
+        const asks = new Map((s.contract_quotes ?? []).map(q => [q.side,q.ask]))
+        set("marketChartTitle", symbol + " / USD · Mercado de 5 minutos")
+        set("contractAsks", ["Up","Down"].map(side => side + " " +
+          (asks.get(side)==null ? "—" : (100*asks.get(side)).toFixed(1)+"¢")).join(" · "))
+        set("interval", local(s.focus, true))
+        panel.timerEnd = s.focus + 300
+        const marketSlug = symbol.toLowerCase() + "-updown-5m-" + s.focus
+        el("marketReferenceLink").href = "https://polymarket.com/event/" + marketSlug
         set("btcTarget", usd(btc.target?.price))
-        el("btcTarget").title =
-          "btc-updown-5m-" + s.focus + " · " + (btc.target?.source ?? "referencia pendiente")
-        const source = series.spot ? "Coinbase · BTC/USD spot" : "Polymarket · TWAP 60 s"
-        set("btcCurrentLabel", series.spot ? "BTC spot · Coinbase" : "BTC · Polymarket")
+        el("btcTarget").title = marketSlug + " · " + (btc.target?.source ?? "referencia pendiente")
+        const source = series.spot ? "Coinbase · " + symbol + "/USD spot" : "Polymarket · TWAP 60 s"
+        set("btcCurrentLabel", series.spot ? symbol + " spot · Coinbase" : symbol + " · Polymarket")
         set("btcLegendSource", source)
         set("btcCurrent", usd(lastBtc?.price))
         set("btcPrediction", usd(priceForecast?.price))
@@ -2097,7 +2161,7 @@
             ? (staleBtc
                 ? "Cotización sin actualización reciente · "
                 : source + " · ") + local(lastBtc.ts)
-            : (s.focus === s.current ? "Esperando cotización BTC/USD." : "Sin cotizaciones archivadas para este intervalo.")) +
+            : (s.focus === s.current ? "Esperando cotización " + symbol + "/USD." : "Sin cotizaciones archivadas para este intervalo.")) +
             (btc.target
               ? " · " +
                 (btc.target.kind === "confirmed"
@@ -2123,10 +2187,10 @@
         el("btcLegend").style.display = btcVisible ? "" : "none"
         el("btcSource").style.display = btcVisible ? "" : "none"
         const showContracts = feedIssue && !btcVisible && s.prices.length > 0
-        if (showContracts && !btcFeedUnavailable) el("contractPanel").open = true
-        btcFeedUnavailable = showContracts
+        if (showContracts && !panel.feedUnavailable) el("contractPanel").open = true
+        panel.feedUnavailable = showContracts
 
-        btcChart.update({ ...s, btc: { ...btc, quotes: series.quotes, forecast: priceForecast } })
+        panel.spotChart.update({ ...s, btc: { ...btc, quotes: series.quotes, forecast: priceForecast } })
         const rows = s.prices,
           brain = s.brain?.decision,
           forecast = s.brain
@@ -2152,7 +2216,27 @@
         set("marketPrice", pct(last?.price))
         set("forecastPrice", pct(forecast?.p))
         set("yahooPrice", pct(s.brain ? s.laya?.p : s.yahoo?.forecast?.p))
-        marketChart.update(s.brain ? { ...s, laya: forecast, yahoo: { forecast: s.laya } } : s)
+        const score = s.laya?.p != null
+          ? (s.laya.source ?? "Laya") + " · " + (s.laya.p >= 0.5 ? "Up" : "Down") + " · puntuación Up " + pct(s.laya.p)
+          : "Laya · " + (s.laya?.detail ?? s.laya_status ?? "Esperando señal")
+        set("layaSignal", score + (s.laya?.p != null && s.laya.ready > s.focus + 15
+          ? " · llegó después de los primeros 15 s" : ""))
+        panel.marketChart.update(s.brain ? { ...s, laya: forecast, yahoo: { forecast: s.laya } } : s)
+      }
+      function renderCharts(s) {
+        const dual = !!s.peer
+        el("marketLayout").classList.toggle("dual-layout", dual)
+        const primary = chartPanel("primary")
+        chart(dual && s.asset === "ETH" ? s.peer : s,primary)
+        if (dual) {
+          const peer = chartPanel("peer")
+          peer.root.hidden = false
+          chart(s.asset === "ETH" ? s : s.peer,peer)
+        } else if (panels.has("peer")) {
+          panels.get("peer").root.hidden = true
+          panels.get("peer").timerEnd = null
+        }
+        updateWindowTimer()
       }
       function teacherConnection(items, now = Date.now() / 1000) {
         if (!items?.length)
@@ -2190,14 +2274,16 @@
       }
       function connections(s) {
         const badge = teacherConnection(s.teacher)
-        set("teacherBadge", badge.label)
-        el("teacherBadge").setAttribute("data-state", badge.state)
-        el("teacherBadge").title = badge.detail
+        set("teacherBadge", s.archive ? "Archivo de simulación" : badge.label)
+        el("teacherBadge").setAttribute("data-state", s.archive ? "waiting" : badge.state)
+        el("teacherBadge").title = s.archive ? "Historial de solo lectura" : badge.detail
         const root = el("connections")
+        root.hidden = !!s.archive
         root.replaceChildren()
+        if (s.archive) return
         const names = {
           polymarket: "Libro de Polymarket",
-          coinbase: "BTC/USD de Coinbase",
+          coinbase: (s.asset ?? "BTC") + "/USD de Coinbase",
           brain: "Cerebro LLM remoto",
           laya: "Predicción de Laya",
           supervisor: "Verificación del modelo",
@@ -2543,6 +2629,7 @@
       let controlSaving = false
       const dailyToggle = el("dailyLossToggle")
       dailyToggle.addEventListener("change", async () => {
+        if (el("assetView").value.startsWith("archivo-")) return
         controlSaving = true
         dailyToggle.disabled = true
         try {
@@ -2556,51 +2643,60 @@
           set("dailyLossState","No se guardó el cambio. Intenta de nuevo.")
         } finally {
           controlSaving = false
-          dailyToggle.disabled = false
+          dailyToggle.disabled = el("assetView").value.startsWith("archivo-")
         }
       })
-      let paperExitStart = null, paperExitBusy = false, paperExitResult = null
+      let paperExitStart = null, paperExitContext = null, paperExitBusy = false, paperExitResult = null
       const paperExitButton = el("paperExitButton")
       function updateManualExit(s) {
-        const order = s.portfolio?.orders?.find(o => o.end === s.current+300 && o.settled_at == null)
+        const asset = s.asset ?? "BTC"
+        const order = s.archive ? null : s.portfolio?.orders?.find(o =>
+          (o.asset ?? "BTC") === asset && o.end === s.current+300 && o.settled_at == null)
         const pnl = order?.sale_pnl
-        const closedHere = paperExitResult?.start === s.current && paperExitResult?.confirmed
-        paperExitStart = order && pnl > 0 && Date.now()/1000 < order.end && !closedHere ? s.current : null
+        const quoteKey = asset + "/" + s.current
+        paperExitContext = s.archive ? null : quoteKey
+        const lastResult = paperExitResult?.key === quoteKey && !s.archive ? paperExitResult : null
+        const closedHere = lastResult?.confirmed
+        paperExitStart = order && pnl > 0 && Date.now()/1000 < order.end && !closedHere
+          ? { key:quoteKey, body:s.dual ? {start:s.current,asset} : {start:s.current} } : null
         paperExitButton.disabled = paperExitBusy || paperExitStart == null
-        set("paperExitMark", closedHere ? "Posición cerrada en simulación" : order
-          ? "Posición " + order.outcome + " · " + (pnl == null ? "Esperando cotización ejecutable"
+        paperExitButton.textContent = s.dual && !s.archive ? "Tomar ganancia simulada · " + asset : "Tomar ganancia simulada"
+        const assetLabel = s.dual ? " " + asset : ""
+        set("paperExitMark", s.archive ? "Archivo de solo lectura" : closedHere ? "Posición" + assetLabel + " cerrada en simulación" : order
+          ? "Posición" + assetLabel + " " + order.outcome + " · " + (pnl == null ? "Esperando cotización ejecutable"
             : "Resultado neto si vendes " + pnlMoney(pnl))
-          : "Sin posición abierta en el intervalo actual")
+          : "Sin posición" + assetLabel + " abierta en el intervalo actual")
         if (!paperExitBusy)
-          set("paperExitStatus", paperExitResult?.start === s.current ? paperExitResult.detail : order
+          set("paperExitStatus", lastResult ? lastResult.detail : order
             ? "Si mantienes la posición, se liquida al cierre oficial." : "")
       }
       paperExitButton.addEventListener("click", async () => {
-        const start = paperExitStart
-        if (start == null || paperExitBusy) return
+        const request = paperExitStart
+        if (request == null || paperExitBusy) return
         paperExitBusy = true
         paperExitButton.disabled = true
         set("paperExitStatus", "Verificando precio y liquidez de salida")
         try {
           const response = await fetch("/api/paper-exit", {
-            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ start }),
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request.body),
           })
           const data = await response.json().catch(() => null)
           if (!response.ok || !data) throw new Error(data?.error || "No se confirmó la salida. Revisa el historial.")
-          paperExitResult = { start, confirmed: true, detail: "Ganancia abonada al saldo simulado · " + pnlMoney(data.pnl) }
+          paperExitResult = { key: request.key, confirmed: true, detail: "Ganancia abonada al saldo simulado · " + pnlMoney(data.pnl) }
         } catch (error) {
-          paperExitResult = { start, confirmed: false, detail: error.message || "Revisa el historial antes de reintentar." }
+          paperExitResult = { key: request.key, confirmed: false, detail: error.message || "Revisa el historial antes de reintentar." }
         } finally {
           paperExitBusy = false
-          set("paperExitStatus", paperExitResult.detail)
+          if (paperExitContext === request.key) set("paperExitStatus", paperExitResult.detail)
           await refresh()
         }
       })
-      let timerEnd = null
       function updateWindowTimer() {
-        if (timerEnd === null) return
-        const seconds = Math.max(0, Math.min(300, Math.ceil(timerEnd - Date.now()/1000)))
-        set("windowTimer", String(Math.floor(seconds/60)).padStart(2,"0")+":"+String(seconds%60).padStart(2,"0"))
+        for (const panel of panels.values()) {
+          if (panel.timerEnd == null) continue
+          const seconds = Math.max(0, Math.min(300, Math.ceil(panel.timerEnd - Date.now()/1000)))
+          panel.get("windowTimer").textContent = String(Math.floor(seconds/60)).padStart(2,"0")+":"+String(seconds%60).padStart(2,"0")
+        }
       }
       function remoteDecisionView({ status, decision, attempt, accepting }) {
         const model = decision?.model ?? (accepting ? status?.model : null)
@@ -2659,24 +2755,53 @@
         }
       }
 
-      function render(s) {
-        updateManualExit(s)
-        const asks = new Map((s.contract_quotes || []).map(q => [q.side,q.ask]))
-        set("contractAsks", ["Up","Down"].map(side => side+" "+(asks.get(side)==null ? "—" : (100*asks.get(side)).toFixed(1)+"¢")).join(" · "))
-        timerEnd = s.focus + 300
-        updateWindowTimer()
-        if (!controlSaving) {
-          dailyToggle.checked = s.portfolio?.daily_loss_enabled ?? true
-          set("dailyLossState", (dailyToggle.checked ? "Activo · presupuesto " + money(s.portfolio?.daily_loss_budget ?? 35) : "Desactivado") + " · pérdidas realizadas del día UTC + exposición abierta")
+      const archiveNames = {
+        "archivo-habitual": "Archivo · BTC habitual",
+        "archivo-exploracion": "Archivo · BTC exploración",
+      }
+      function renderAssetView(s) {
+        const label = el("assetViewLabel"), select = el("assetView"), cut = el("portfolioCut")
+        label.hidden = !s.dual
+        const archives = (s.archives ?? []).filter(key => Object.hasOwn(archiveNames,key))
+        const key = archives.join("|")
+        if (select.dataset.archives !== key) {
+          select.replaceChildren(new Option("BTC","BTC"), new Option("ETH","ETH"))
+          for (const name of archives) select.add(new Option(archiveNames[name],name))
+          select.dataset.archives = key
         }
-        const modeTitle = el("paperModeTitle")
-        if (modeTitle) modeTitle.textContent = s.portfolio?.exploration ? "Exploración · cartera simulada" : "Terminal de simulación"
+        select.value = s.view_asset ?? s.asset ?? "BTC"
+        cut.hidden = !s.dual
+        cut.textContent = s.archive
+          ? (archiveNames[s.view_asset] ?? "Archivo BTC") + " · Historial anterior al corte · Solo lectura"
+          : s.portfolio?.cut_at ? "Corte de cartera BTC + ETH · " +
+            new Date(s.portfolio.cut_at*1000).toLocaleString("es-MX",{dateStyle:"medium",timeStyle:"short"}) +
+            " · Saldo inicial " + money(s.portfolio.initial)
+            : ""
+      }
+
+      function render(s) {
+        const asset = s.asset ?? "BTC"
+        renderAssetView(s)
+        updateManualExit(s)
+        if (!controlSaving) {
+          dailyToggle.disabled = !!s.archive
+          dailyToggle.checked = s.portfolio?.daily_loss_enabled ?? true
+          set("dailyLossState", s.archive ? "Control disponible en la cartera actual" :
+            (dailyToggle.checked ? "Activo · presupuesto " + money(s.portfolio?.daily_loss_budget ?? 35) : "Desactivado") + " · pérdidas realizadas del día UTC + exposición abierta")
+        }
+        set("brand", (s.dual && !s.archive ? "BTC + ETH" : asset) + " / POLYMARKET")
+        set("paperModeTitle", s.archive ? "Historial de simulación" :
+          s.portfolio?.exploration ? "Exploración · cartera simulada" : "Terminal de simulación")
+        set("modelDecisionTitle", "Decisión del LLM remoto · " + asset)
+        set("flowTitle", "Red de comunicación · " + asset)
+        set("earlySalesTitle", "Ventas anticipadas simuladas · " + asset)
+        el("salesAuditLink").href = auditPath(s,asset)
         const exits = el("earlySales")
         if (exits) {
           const sales = s.portfolio?.early_sales || []
           exits.replaceChildren(...sales.map(row => {
             const item = document.createElement("p"), sale = JSON.parse(row.payload)
-            item.textContent = new Date(row.at*1000).toLocaleString() + " · " + sale.side +
+            item.textContent = new Date(row.at*1000).toLocaleString() + " · " + (row.asset ?? sale.asset ?? asset) + " " + sale.side +
               " · Venta neta " + money(sale.payout) + " · Resultado " +
               pnlMoney(sale.pnl) + " · " + sale.reason + (row.winner ? " · Diferencia frente a mantener " + pnlMoney(Number(sale.payout) - (row.winner === sale.side ? Number(sale.shares) : 0)) : " · Pendiente de resolución")
             return item
@@ -2701,6 +2826,7 @@
               pnl = done ? Number(order.pnl) : null
             for (const value of [
               local(order.end - 300, true),
+              order.asset ?? asset,
               order.outcome,
               money(order.cost),
               order.bid == null ? "—" : (100*order.bid).toFixed(1)+"¢",
@@ -2718,9 +2844,7 @@
             }
             const audit = node("td"),
               auditLink = node("a", "Ver registro", "audit-link")
-            auditLink.href =
-              "/api/audit?start=" +
-              encodeURIComponent(order.start ?? Number(order.market_id?.split("-").at(-1)))
+            auditLink.href = auditPath(s,order.asset,order.start ?? Number(order.market_id?.split("-").at(-1)))
             auditLink.target = "_blank"
             auditLink.rel = "noopener"
             audit.append(auditLink)
@@ -2737,7 +2861,7 @@
         connections(s)
         const w = el("window"),
           selected = w.value
-        w.replaceChildren(new Option("Actual", ""))
+        w.replaceChildren(new Option(s.archive ? "Último registro" : "Actual", ""))
         for (const t of s.windows)
           w.add(new Option(local(t, true) + (t > s.current ? " · próximo" : ""), String(t)))
         if (selected && !Array.from(w.options).some((o) => o.value === selected))
@@ -2747,7 +2871,7 @@
           stale = !h || Date.now() / 1000 - h.at > 32
         set(
           "health",
-          h
+          s.archive ? "Historial disponible · " + asset : h
             ? (stale ? "Sin actualización reciente" : "Agente conectado") +
                 " · " +
                 h.detail +
@@ -2755,7 +2879,7 @@
                 local(h.at)
             : "Esperando primera lectura",
         )
-        el("health").className = stale || h?.detail.startsWith("Lectura pendiente") ? "bad" : ""
+        el("health").className = !s.archive && (stale || h?.detail.startsWith("Lectura pendiente")) ? "bad" : ""
         betPanel.update(s)
         const a = s.summary,
           f = s.forecast
@@ -2763,21 +2887,7 @@
         set("pnl", money(a.pnl))
         set("orders", a.orders)
         set("labels", a.labeled + " / " + a.predictions)
-        set("interval", local(s.focus, true))
-        el("marketReferenceLink").href = "https://polymarket.com/event/btc-updown-5m-" + s.focus
-        chart(s)
-        set(
-          "layaSignal",
-          s.laya?.p != null
-            ? s.laya.source +
-                " · " +
-                (s.laya.p >= 0.5 ? "Up" : "Down") +
-                " · puntuación Up " +
-                pct(s.laya.p)
-            : "Laya · " + (s.laya?.detail ?? s.laya_status),
-        )
-        if (s.laya?.p != null && s.laya.ready > s.focus + 15)
-          set("layaSignal", el("layaSignal").textContent + " · llegó después de los primeros 15 s")
+        renderCharts(s)
         set(
           "signal",
           f?.p == null
@@ -2946,7 +3056,10 @@
         const request = ++seq
         try {
           const chosen = el("window").value
-          const r = await fetch("/api/state" + (chosen ? "?start=" + chosen : ""), {
+          const scope = el("assetView").value || "BTC"
+          const query = new URLSearchParams({asset:scope})
+          if (chosen) query.set("start",chosen)
+          const r = await fetch("/api/state?" + query, {
             cache: "no-store",
           })
           if (!r.ok) throw Error()
@@ -2954,11 +3067,11 @@
           if (request !== seq) return
           const opened = [...el("events").querySelectorAll("details")].map((n) => n.open)
           render(s)
-          if (previous === String(s.focus))
+          if (previous === scope + "/" + s.focus)
             el("events")
               .querySelectorAll("details")
               .forEach((n, i) => (n.open = !!opened[i]))
-          previous = String(s.focus)
+          previous = scope + "/" + s.focus
         } catch {
           if (request === seq) {
             set("health", "Conexión con el agente interrumpida")
@@ -2969,6 +3082,14 @@
         }
       }
       el("window").addEventListener("change", refresh)
+      el("assetView").addEventListener("change",() => {
+        el("window").value = ""
+        paperExitStart = null
+        paperExitContext = null
+        paperExitButton.disabled = true
+        dailyToggle.disabled = true
+        refresh()
+      })
       refresh()
       let polling = false
       setInterval(updateWindowTimer, 250)

@@ -69,7 +69,7 @@ def describe(snapshot):
     return dict(ref="E6", hecho="Coinbase antes de abrir (1 pb = 0.01 %). " + " · ".join(parts) + ".")
 
 
-def prior_advice(db, start, mid, spread, minimum_edge):
+def prior_advice(db, start, mid, spread, minimum_edge, market_prefix="btc-updown-5m-"):
     """Referencia preconsulta usando la banda del libro, sin necesitar la respuesta de Qwen."""
     band = min(9, int(mid*10))
     low, high = band/10, (band+1)/10
@@ -91,14 +91,14 @@ def prior_advice(db, start, mid, spread, minimum_edge):
         feedback = db.execute("""SELECT
             json_extract(a.payload,'$.value_shadow.decision'), o.outcome=f.winner
             FROM forecasts f JOIN audit_events a ON a.start=f.start AND a.kind='paper_proposal'
-            JOIN orders o ON o.market_id=('btc-updown-5m-'||f.start)
+            JOIN orders o ON o.market_id=(?||f.start)
             WHERE f.start<? AND a.at<=? AND f.seen<=f.start AND f.labeled BETWEEN f.start+300 AND ?
               AND f.winner IN ('Up','Down')
               AND json_extract(a.payload,'$.value_shadow.policy')='valor-calibrado-v1'
               AND json_extract(a.payload,'$.value_shadow.decision') IN ('compraría','omitiría')
               AND CASE WHEN json_valid(f.x) THEN json_extract(f.x,'$[0]') END >=?
               AND (CASE WHEN json_valid(f.x) THEN json_extract(f.x,'$[0]') END <? OR ?=1)
-            ORDER BY f.start DESC LIMIT ?""",(start,start,start,low,high,high,CAL_MAX)).fetchall()
+            ORDER BY f.start DESC LIMIT ?""",(market_prefix,start,start,start,low,high,high,CAL_MAX)).fetchall()
         if len(feedback) >= FEEDBACK_MIN:
             approved = [won for decision,won in feedback if decision == "compraría"]
             skipped = [won for decision,won in feedback if decision == "omitiría"]

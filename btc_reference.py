@@ -9,6 +9,7 @@ import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+from paper_db import BTC, asset_for
 
 SOURCE = "https://polymarket.com/api/crypto/crypto-price"
 WEB_TWAP_SOURCE = SOURCE + "?twapEnabled=true&twapLookbackSeconds=60"
@@ -53,12 +54,12 @@ def feed_status(db, state, detail, success=False):
                    (state,now,now if success else None,detail))
 
 
-def twap_points(message, observed):
+def twap_points(message, observed, asset=BTC):
     """Solo TWAP BTC/USD de 60 s con precio decimal del proveedor Chainlink."""
     if not isinstance(message,dict) or message.get("v") != 1 or message.get("channel") != TOPIC:
         return []
     payload = message.get("payload")
-    if (not isinstance(payload,dict) or payload.get("symbol") != "btcusd"
+    if (not isinstance(payload,dict) or payload.get("symbol") != asset.symbol.lower()+"usd"
             or payload.get("source") != "chainlink" or payload.get("window_seconds") != 60):
         return []
     records = payload.get("data") if message.get("snapshot") is True else [payload]
@@ -82,8 +83,8 @@ def twap_points(message, observed):
     return sorted(result.values())
 
 
-def store_twap(db, message, observed):
-    points = twap_points(message,observed)
+def store_twap(db, message, observed, asset=BTC):
+    points = twap_points(message,observed,asset)
     if not points:
         return None
     with db:
@@ -107,16 +108,17 @@ def read_message(connection):
             raise PolyBoltAccessError("PolyBolt rechazó las credenciales CLOB. Revísalas en .env y reinicia.")
         if code == "chainlink_key_required":
             raise PolyBoltAccessError("PolyBolt requiere una clave de Chainlink Data Streams válida.")
-        raise ValueError("PolyBolt informó un error al abrir el flujo BTC/USD")
+        raise ValueError("PolyBolt informó un error al abrir el flujo")
     return message
 
 
 def stream(path, stop, config=None):
     """Conecta el canal de lectura autenticado de Polymarket."""
     config = config or {}
+    asset = asset_for(path)
     with closing(sqlite3.connect(path,timeout=10)) as db:
         if not all(config.get(key,"").strip() for key in CREDENTIALS):
-            feed_status(db,"unconfigured","BTC/USD requiere credenciales CLOB de Polymarket y una clave de Chainlink Data Streams en .env.")
+            feed_status(db,"unconfigured",f"{asset.symbol}/USD requiere credenciales CLOB y una clave de Chainlink Data Streams en .env.")
             return
         try:
             import websocket
@@ -137,7 +139,7 @@ def stream(path, stop, config=None):
                     if ack.get("op") != "authed" or ack.get("rid") != "btc-auth":
                         raise ValueError("PolyBolt no confirmó la autenticación")
                     ws.send(json.dumps({"op":"subscribe","rid":"btc-twap","subscriptions":[
-                        {"channel":TOPIC,"filter":{"symbol":"btcusd","window_seconds":60,"provider":"chainlink"}}]}))
+                        {"channel":TOPIC,"filter":{"symbol":asset.symbol.lower()+"usd","window_seconds":60,"provider":"chainlink"}}]}))
                     ws.settimeout(1)
                     last_price = time.monotonic()
                     while not stop.is_set():
@@ -147,25 +149,25 @@ def stream(path, stop, config=None):
                             message = read_message(ws)
                         except websocket.WebSocketTimeoutException:
                             continue
-                        latest = store_twap(db,message,time.time())
+                        latest = store_twap(db,message,time.time(),asset)
                         if latest is not None and time.time()-latest <= 10:
                             last_price,retry = time.monotonic(),1
-                            feed_status(db,"ok","BTC/USD recibido de PolyBolt · Chainlink TWAP 60 s",True)
+                            feed_status(db,"ok",f"{asset.symbol}/USD recibido de PolyBolt · Chainlink TWAP 60 s",True)
             except PolyBoltAccessError as exc:
                 feed_status(db,"unconfigured",str(exc))
                 return
             except (OSError,ValueError,TypeError,sqlite3.Error,websocket.WebSocketException):
-                feed_status(db,"error","Flujo BTC/USD de PolyBolt interrumpido. Reconectando.")
+                feed_status(db,"error",f"Flujo {asset.symbol}/USD de PolyBolt interrumpido. Reconectando.")
             if stop.is_set() or stop.wait(retry):
                 break
             retry = min(30,retry*2)
-        feed_status(db,"stopped","Flujo BTC detenido")
+        feed_status(db,"stopped",f"Flujo {asset.symbol} detenido")
 
 
-def target(start):
+def target(start, asset=BTC):
     if start % 300:
         raise ValueError("Intervalo BTC inválido")
-    expected_slug = "btc-updown-5m-"+str(start)
+    expected_slug = asset.slug(start)
     request = Request(GAMMA_SOURCE+expected_slug,headers={"Accept":"application/json","User-Agent":"BTC-Research/1.0","Cache-Control":"no-cache"})
     try:
         with urlopen(request,timeout=4) as response:
@@ -184,13 +186,13 @@ def target(start):
     return float(value)
 
 
-def web_twap_target(start):
+def web_twap_target(start, asset=BTC):
     """Lee la apertura en la misma consulta TWAP de 60 s de la página del mercado."""
     if start % 300:
         raise ValueError("Intervalo BTC inválido")
     opening = datetime.fromtimestamp(start,timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     ending = datetime.fromtimestamp(start+300,timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    query = urlencode({"symbol":"BTC","variant":"fiveminute","eventStartTime":opening,"endDate":ending,
+    query = urlencode({"symbol":asset.symbol,"variant":"fiveminute","eventStartTime":opening,"endDate":ending,
                        "twapEnabled":"true","twapLookbackSeconds":"60"})
     request = Request(SOURCE+"?"+query,headers={"Accept":"application/json","User-Agent":"BTC-Research/1.0",
                                                 "Cache-Control":"no-cache"})
@@ -206,7 +208,7 @@ def web_twap_target(start):
     return float(price)
 
 
-def refresh_target(db,start,*,opening=False):
+def refresh_target(db,start,*,opening=False,asset=BTC):
     old = db.execute("SELECT price,source FROM btc_targets WHERE start=?",(start,)).fetchone()
     if opening and old and old[1] in (GAMMA_SOURCE,WEB_TWAP_SOURCE):
         return True
@@ -215,7 +217,7 @@ def refresh_target(db,start,*,opening=False):
     sources = (web,) if opening else ((target,GAMMA_SOURCE,"confirmed"),web)
     for fetch,source,kind in sources:
         try:
-            price = fetch(start)
+            price = fetch(start) if asset == BTC else fetch(start,asset)
         except (OSError,ValueError,TypeError,KeyError):
             if old and old[1] == source:
                 return True
@@ -245,6 +247,7 @@ def refresh_target(db,start,*,opening=False):
 
 
 def collect(path, stop):
+    asset = asset_for(path)
     with closing(sqlite3.connect(path,timeout=10)) as db:
         while not stop.is_set():
             now = time.time()
@@ -252,7 +255,7 @@ def collect(path, stop):
             if now-start >= 285:
                 stop.wait(start+300-now)
                 continue
-            if not refresh_target(db,start,opening=now-start<15):
+            if not refresh_target(db,start,opening=now-start<15,asset=asset):
                 with db:
                     db.execute("INSERT OR REPLACE INTO btc_target_status VALUES(1,?,?)",
                                (time.time(),"Esperando que Polymarket publique el TWAP de apertura"))
@@ -261,6 +264,6 @@ def collect(path, stop):
             row=db.execute("SELECT source FROM btc_targets WHERE start=?",(previous,)).fetchone()
             phase=time.time()%300
             if 15 <= phase < 285 and (not row or row[0]!=GAMMA_SOURCE):
-                refresh_target(db,previous)
+                refresh_target(db,previous,asset=asset)
             phase=time.time()%300
             stop.wait(min(1 if phase<15 else 15,300-phase))

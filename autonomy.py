@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import json
 import math
-import sqlite3
+import paper_db
 
 
 def number(value):
@@ -110,7 +110,14 @@ class PaperLedger:
         initial_cash = number(initial_cash)
         if initial_cash <= 0:
             raise ValueError("Capital inicial inválido")
-        self.db = sqlite3.connect(path, timeout=10)
+        self.db = paper_db.connect(path)
+        self.shared = isinstance(path,paper_db.MarketDB)
+        if self.shared:
+            self.asset = path.asset
+            if self.db.execute("SELECT 1 FROM main.sqlite_master WHERE name IN ('account','orders','paper_controls','decisions')").fetchone():
+                self.db.close()
+                raise ValueError("Esta base de análisis ya contiene una cartera local")
+            return
         self.db.executescript('''
             CREATE TABLE IF NOT EXISTS paper_controls(id INTEGER PRIMARY KEY CHECK(id=1),daily_loss_enabled INTEGER NOT NULL CHECK(daily_loss_enabled IN (0,1)));
             INSERT OR IGNORE INTO paper_controls VALUES(1,1);
@@ -137,20 +144,31 @@ class PaperLedger:
                 if self.db.execute('SELECT 1 FROM orders WHERE market_id=?', (market_id,)).fetchone():
                     raise ValueError("Mercado ya procesado")
                 exposure = sum((number(r[0]) for r in self.db.execute('SELECT cost FROM orders WHERE settled_at IS NULL')), Decimal(0))
+                if self.shared and (market_id != self.asset.slug(proposal["start"])
+                                     or "stake_fraction" not in proposal
+                                     or proposal.get("stake_policy") != "dual_percent_or_minimum"):
+                    raise ValueError("La orden no cumple la asignación por mercado de la cartera dual")
                 if 'stake_fraction' in proposal:
-                    capital = self.cash + exposure
-                    required = (capital * Decimal('0.03')).quantize(Decimal('0.01'), rounding='ROUND_DOWN')
-                    if proposal.get("stake_policy") == "three_percent_or_minimum":
-                        from paper_stake import size_for_budget
+                    from paper_stake import FRACTION, DUAL_FRACTION, size_for_budget
+                    fraction = DUAL_FRACTION if self.shared else FRACTION
+                    if self.shared:
+                        row = self.db.execute("SELECT capital,stake FROM interval_budget WHERE start=?",(proposal["start"],)).fetchone()
+                        if row is None:
+                            raise ValueError("Falta el presupuesto común del intervalo")
+                        capital, required = map(number,row)
+                    else:
+                        capital = self.cash + exposure
+                        required = (capital*fraction).quantize(Decimal('0.01'), rounding='ROUND_DOWN')
+                    if self.shared or proposal.get("stake_policy") == "three_percent_or_minimum":
                         verified = size_for_budget(proposal["fee_market"],
                             {"min_order_size": proposal["min_order_size"],
                              "asks": [dict(price=p,size=s) for p,s in proposal["asks"]]},
-                            proposal["max_price"],required,allow_minimum=True)
+                            proposal["max_price"],required,allow_minimum=True,fraction=fraction)
                         required = number(verified["total_cost"]) if verified["minimum_adjusted"] else required
                         if number(proposal["shares"]) != number(verified["shares"]) or number(proposal["total_costs_extra"]) != number(verified["fees"]):
-                            raise ValueError("El tamaño no coincide con el 3% o mínimo verificado")
-                    if number(proposal['stake_fraction']) != Decimal('0.03') or number(proposal['stake_budget']) != required or number(proposal['capital_basis']) != capital:
-                        raise ValueError("El presupuesto debe ser el 3% del capital contable actualizado")
+                            raise ValueError("El tamaño no coincide con el porcentaje o mínimo verificado")
+                    if number(proposal['stake_fraction']) != fraction or number(proposal['stake_budget']) != required or number(proposal['capital_basis']) != capital:
+                        raise ValueError("El presupuesto no corresponde al porcentaje del capital de referencia o al mínimo válido")
                 now = float(proposal['now'])
                 day_start = datetime.fromtimestamp(now, timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
                 daily_losses = sum((max(-number(r[0]), Decimal(0)) for r in self.db.execute(
@@ -159,7 +177,7 @@ class PaperLedger:
                 fill = evaluate_buy(proposal, replace(limits,enforce_daily_loss=daily_enabled), self.cash, exposure, daily_losses)
                 if 'stake_fraction' in proposal:
                     if not Decimal(0) <= required-number(fill['total_cost']) <= Decimal('0.000012'):
-                        raise ValueError("La ejecución debe cubrir el presupuesto del 3% o mínimo validado")
+                        raise ValueError("La ejecución debe cubrir el importe objetivo o el mínimo validado")
                 self.db.execute('INSERT INTO orders VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL)',
                     (market_id, proposal['outcome'], fill['shares'], fill['total_cost'], proposal['end']))
                 self.db.execute('UPDATE account SET cash=? WHERE id=1', (str(self.cash - number(fill['total_cost'])),))
@@ -178,6 +196,8 @@ class PaperLedger:
             raise ValueError("Resolución final no verificada")
         if not math.isfinite(resolved_at) or not math.isfinite(now):
             raise ValueError("Fecha de resolución inválida")
+        if self.shared and not market_id.startswith(self.asset.prefix):
+            raise ValueError("La posición pertenece a otro mercado")
         self.db.execute('BEGIN IMMEDIATE')
         try:
             row = self.db.execute('SELECT outcome,shares,cost,end,settled_at FROM orders WHERE market_id=?', (market_id,)).fetchone()

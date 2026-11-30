@@ -7,6 +7,7 @@ import sqlite3
 import time
 
 import service_status
+from paper_db import BTC, asset_for
 
 STREAM = "wss://ws-feed.exchange.coinbase.com"
 PRODUCT = "BTC-USD"
@@ -14,18 +15,18 @@ SOURCE = "Coinbase Exchange · BTC/USD spot"
 MAX_AGE = 10
 
 
-def tables(db):
+def tables(db, asset=BTC):
     db.execute("""CREATE TABLE IF NOT EXISTS btc_spot_quotes(
         second INTEGER PRIMARY KEY, ts REAL NOT NULL, seen REAL NOT NULL, price REAL NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS btc_trade_minutes(
         minute INTEGER PRIMARY KEY, known_at REAL NOT NULL, high REAL NOT NULL,
         low REAL NOT NULL, volume_btc REAL NOT NULL, trades INTEGER NOT NULL)""")
-    service_status.record(db, "coinbase", "waiting", "Esperando el ticker BTC/USD")
+    service_status.record(db, "coinbase", "waiting", f"Esperando el ticker {asset.symbol}/USD")
 
 
-def ticker_point(message, observed):
+def ticker_point(message, observed, product=PRODUCT):
     if (not isinstance(message,dict) or message.get("type") != "ticker"
-            or message.get("product_id") != PRODUCT):
+            or message.get("product_id") != product):
         return None
     try:
         timestamp = datetime.fromisoformat(message["time"])
@@ -41,13 +42,14 @@ def ticker_point(message, observed):
 
 class TradeMinutes:
     """Resume ejecuciones consecutivas. Descarta minutos abiertos, truncos o con huecos."""
-    def __init__(self):
+    def __init__(self, product=PRODUCT):
+        self.product = product
         self.minute = None
         self.trade_id = None
         self.complete = False
 
     def add(self, message, observed):
-        if not isinstance(message, dict) or message.get("type") != "match" or message.get("product_id") != PRODUCT:
+        if not isinstance(message, dict) or message.get("type") != "match" or message.get("product_id") != self.product:
             return None
         try:
             timestamp = datetime.fromisoformat(message["time"])
@@ -84,6 +86,7 @@ class TradeMinutes:
 
 
 def stream(path, stop):
+    asset = asset_for(path)
     with closing(sqlite3.connect(path,timeout=10)) as db:
         try:
             import websocket
@@ -96,11 +99,11 @@ def stream(path, stop):
             service_status.record(db,"coinbase","waiting","Conectando con Coinbase Exchange")
             try:
                 with closing(websocket.create_connection(STREAM,timeout=8,suppress_origin=True,redirect_limit=0)) as ws:
-                    ws.send(json.dumps({"type":"subscribe","product_ids":[PRODUCT],
+                    ws.send(json.dumps({"type":"subscribe","product_ids":[asset.product],
                                         "channels":["ticker","heartbeat","matches"]}))
                     ws.settimeout(1)
                     last_price = time.monotonic()
-                    trades = TradeMinutes()
+                    trades = TradeMinutes(asset.product)
                     while not stop.is_set():
                         if time.monotonic()-last_price > 20:
                             raise ValueError("Ticker sin cotizaciones recientes")
@@ -118,7 +121,7 @@ def stream(path, stop):
                         if bar:
                             with db:
                                 db.execute("INSERT OR IGNORE INTO btc_trade_minutes VALUES(?,?,?,?,?,?)",bar)
-                        point = ticker_point(message,now)
+                        point = ticker_point(message,now,asset.product)
                         if not point or point[0] <= last_second:
                             continue
                         # Conserva la primera operación válida de cada segundo con su hora real.
@@ -130,7 +133,7 @@ def stream(path, stop):
                                 last_prune = now
                         last_second = point[0]
                         last_price, retry = time.monotonic(), 1
-                        service_status.record(db,"coinbase","ok",SOURCE,True)
+                        service_status.record(db,"coinbase","ok",asset.coinbase_source,True)
             except (OSError, ValueError, TypeError, sqlite3.Error, websocket.WebSocketException):
                 service_status.record(db,"coinbase","error","Ticker de Coinbase interrumpido. Reconectando.")
             if stop.is_set() or stop.wait(retry):

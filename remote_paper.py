@@ -5,7 +5,8 @@ import time
 
 import live_paper as live
 import paper_audit as audit
-from paper_stake import capital_and_stake, size_for_budget
+from paper_stake import capital_and_stake, size_for_budget, shared_interval_budget, FRACTION, DUAL_FRACTION
+from paper_db import BTC
 from autonomy import number
 import opening_memory
 import opening_study
@@ -33,7 +34,7 @@ def opening_spot_changes(db, timestamp, price, as_of):
     return spot_changes(history,timestamp,price)
 
 
-def opening_messages(start,x,target_price,quote_ts,quote_price,changes):
+def opening_messages(start,x,target_price,quote_ts,quote_price,changes,asset=BTC):
     mid_up,spread,imbalance,momentum,_ = x
     if mid_up == .5:
         favored = "empate"
@@ -44,9 +45,9 @@ def opening_messages(start,x,target_price,quote_ts,quote_price,changes):
     book = (f"Antes de abrir, mid Up {mid_up:.3f}; complemento implícito Down {1-mid_up:.3f}. "
             f"Lado favorecido por precio: {favored}. Spread Up {spread:.3f}; cambio del mid Up "
             f"{momentum:+.3f}; desequilibrio de tamaño (bid-ask)/(bid+ask) del contrato Up {imbalance:+.3f}.")
-    reference = (f"Coinbase BTC/USD spot a la apertura: {quote_price} USD. Referencia del contrato en Polymarket: {target_price} USD. "
+    reference = (f"Coinbase {asset.symbol}/USD spot a la apertura: {quote_price} USD. Referencia del contrato en Polymarket: {target_price} USD. "
                  f"Diferencia orientativa entre fuentes {quote_price-target_price:+.4f} USD, muestra de hace {start-quote_ts:.1f} s.")
-    trend = f"Variaciones del spot BTC/USD de Coinbase hasta la última muestra de apertura: {change_text}. 1 pb equivale a 0.01 %."
+    trend = f"Variaciones del spot {asset.symbol}/USD de Coinbase hasta la última muestra de apertura: {change_text}. 1 pb equivale a 0.01 %."
     return dict(ref="E0",hecho=book),dict(ref="E1",hecho=reference),dict(ref="E4",hecho=trend)
 
 
@@ -54,6 +55,7 @@ class RemoteAgent(live.Agent):
     def __init__(self,path,brain=None,exploration=False):
         super().__init__(path)
         self.exploration = exploration
+        self.fraction = DUAL_FRACTION if self.ledger.shared else FRACTION
         with self.db:
             self.db.execute("CREATE TABLE IF NOT EXISTS paper_mode(id INTEGER PRIMARY KEY, exploration INTEGER NOT NULL)")
             if exploration and not self.db.execute("SELECT 1 FROM paper_mode").fetchone() and self.db.execute("SELECT 1 FROM bet_attempts LIMIT 1").fetchone():
@@ -67,7 +69,7 @@ class RemoteAgent(live.Agent):
                     "Esperando apertura" if brain else "Configura la API del profesor")
         # Un reinicio no repite una consulta ni una compra pendiente.
         for start, in self.db.execute("SELECT start FROM bet_attempts WHERE status='pending'").fetchall():
-            order = self.db.execute("SELECT cost FROM orders WHERE market_id=?",(live.slug(start),)).fetchone()
+            order = self.db.execute("SELECT cost FROM orders WHERE market_id=?",(self.asset.slug(start),)).fetchone()
             with self.db:
                 if not order:
                     self.db.execute("UPDATE brain_decisions SET status='error',response_valid=0,detail='Consulta interrumpida por reinicio; duración desconocida' WHERE start=? AND status='pending'",(start,))
@@ -101,6 +103,7 @@ class RemoteAgent(live.Agent):
         now = time.time()
         request_deadline = start+live.LIMITS.entry_deadline_seconds
         deadline = start+self.entry_window_seconds
+        common_budget = shared_interval_budget(self.db,start) if self.ledger.shared and start <= now <= request_deadline else None
         target_wait_until = request_deadline if self.exploration else request_deadline-3
         if start <= now < target_wait_until and self.brain:
             # La referencia se publica al abrir. Esperar su llegada evita rechazar
@@ -109,7 +112,7 @@ class RemoteAgent(live.Agent):
             if not target_ready:
                 self.status("waiting","Esperando el precio a superar oficial dentro de la ventana de apertura")
                 return
-        capital,stake = capital_and_stake(self.db)
+        capital,stake = common_budget or capital_and_stake(self.db,self.fraction)
         with self.db:
             self.db.execute("""INSERT INTO bet_attempts(start,at,status,reason,capital,stake,model)
                 VALUES(?,?,'pending','Preparando evidencia de apertura',?,?,?)""",
@@ -135,20 +138,22 @@ class RemoteAgent(live.Agent):
                 SELECT start,winner FROM forecasts WHERE start+300<=labeled AND labeled<=?
                 AND winner IN ('Up','Down') ORDER BY start DESC LIMIT 8""",(start,))]
             changes = opening_spot_changes(self.db,quote[0],quote[2],now)
-            book_msg,reference_msg,trend_msg = opening_messages(start,x,target[1],quote[0],quote[2],changes)
+            book_msg,reference_msg,trend_msg = opening_messages(start,x,target[1],quote[0],quote[2],changes,self.asset)
             version = exploration_version(start) if self.exploration else PROMPT_VERSION
-            evidence = dict(mercado=live.slug(start),start=start,end=start+300,as_of=now,modo="exploracion_paper" if self.exploration else "paper",prompt_version=version,
+            evidence = dict(mercado=self.asset.slug(start),asset=self.asset.symbol,start=start,end=start+300,as_of=now,modo="exploracion_paper" if self.exploration else "paper",prompt_version=version,
                             opening_features=dict(zip(live.ml.FEATURES,x)),inputs_available_at=available,
                             price_to_beat=dict(price=target[1],received=target[0],source=target[2],reference_ts=start,
                                                gamma_confirmed=target[2]==btc_reference.GAMMA_SOURCE),
-                            btc_spot=dict(timestamp=quote[0],received=quote[1],price=quote[2],source=coinbase_feed.SOURCE),
-                            cartera=dict(capital=str(capital),stake=str(stake),stake_fraction="0.03"),
+                            btc_spot=dict(timestamp=quote[0],received=quote[1],price=quote[2],source=self.asset.coinbase_source),
+                            cartera=dict(capital=str(capital),stake=str(stake),stake_fraction=str(self.fraction)),
                             resultados_oficiales_previos=history,
                             spot_change_bps=changes,
                             mensajes=[book_msg,reference_msg,
                                       dict(ref="E2",hecho=f"Capital contable {capital} USD; presupuesto incluido costos {stake} USD."),
                                       dict(ref="E3",hecho=f"Historial disponible: {len(history)} resultados oficiales previos."),
                                       trend_msg])
+            if self.asset != BTC:
+                evidence["eth_spot"] = evidence.pop("btc_spot")
             if version == PROBABILITY_VERSION:
                 evidence["forecast_method"] = "probability_first"
             study = None
@@ -157,7 +162,7 @@ class RemoteAgent(live.Agent):
                 variant = opening_study.arm(start)
                 evidence["prompt_version"] += f"/{opening_study.EXPERIMENT}-{variant}"
                 signals = opening_study.indicators(self.db,start,quote)
-                advice = opening_study.prior_advice(self.db,start,x[0],x[1],live.LIMITS.minimum_net_edge)
+                advice = opening_study.prior_advice(self.db,start,x[0],x[1],live.LIMITS.minimum_net_edge,self.asset.prefix)
                 study = dict(experiment=opening_study.EXPERIMENT,arm=variant,signals=signals,book_prior=advice,
                              format=version)
                 if variant == "ampliada":
@@ -222,15 +227,15 @@ class RemoteAgent(live.Agent):
             if current_target is None or abs(number(current_target[0])-number(target[1]))>number("0.000001"):
                 raise ValueError("El precio a superar se corrigió durante la consulta; se rechaza para no apostar con una referencia anterior")
             probability = number(answer["p_up"]) if side == "Up" else 1-number(answer["p_up"])
-            _,view,raw = live.market_for(start)
+            _,view,raw = self.market_for(start)
             live.must_be_open(view)
             book,top,_,ts = live.orderbook(view,side)
             # Recalcular después de la consulta: liquidaciones anteriores pueden haber cambiado el capital.
-            capital,stake = capital_and_stake(self.db)
+            capital,stake = common_budget or capital_and_stake(self.db)
             limit = probability-number(live.LIMITS.minimum_net_edge)
             if self.exploration:
                 limit = number(top['best_ask'])  # Únicamente liquidez al mejor precio observado.
-            fill = size_for_budget(raw,book,limit,stake,allow_minimum=True)
+            fill = size_for_budget(raw,book,limit,stake,allow_minimum=True,fraction=self.fraction)
             requested_stake = stake
             stake = number(fill['stake_budget'])
             value_shadow = opening_study.value_filter(
@@ -239,12 +244,13 @@ class RemoteAgent(live.Agent):
             proposal = dict(now=time.time(),start=start,end=start+300,book_time=ts,inputs_available_at=available,
                 shares=fill["shares"],p_win=str(probability),max_price=str(limit),total_costs_extra=fill["fees"],
                 min_order_size=str(max(number(book["min_order_size"]),number(raw["orderMinSize"]))),
-                model_version="LLM · "+self.brain.name,market_id=live.slug(start),outcome=side,
+                model_version="LLM · "+self.brain.name,market_id=self.asset.slug(start),asset=self.asset.symbol,outcome=side,
                 best_bid=top["best_bid"],asks=[[v["price"],v["size"]] for v in book["asks"]],
                 model_approved=True,costs_verified=True,rules_verified=True,market_open=True,
                 entry_window_seconds=self.entry_window_seconds,
-                stake_fraction="0.03",stake_budget=str(stake),capital_basis=str(capital),
-                stake_policy="three_percent_or_minimum",fee_market={key:raw.get(key) for key in ("feesEnabled","feeSchedule","orderMinSize")})
+                stake_fraction=str(self.fraction),stake_target=str(requested_stake),stake_budget=str(stake),capital_basis=str(capital),
+                stake_policy="dual_percent_or_minimum" if self.ledger.shared else "three_percent_or_minimum",
+                fee_market={key:raw.get(key) for key in ("feesEnabled","feeSchedule","orderMinSize")})
             if value_shadow is not None:
                 proposal["value_shadow"] = value_shadow
             with self.db:
@@ -258,7 +264,7 @@ class RemoteAgent(live.Agent):
             result = self.ledger.buy(proposal,limits)
             if result["status"] == "filled_paper":
                 self.finish(start,"filled_paper",
-                    f"Apuesta simulada ejecutada. Objetivo 3%: {requested_stake} USD; mínimo válido aplicado: {stake} USD."
+                    f"Apuesta simulada ejecutada. Importe objetivo {requested_stake} USD. Mínimo válido aplicado {stake} USD."
                     if fill["minimum_adjusted"] else "Apuesta simulada ejecutada y registrada",result["total_cost"],side)
             else:
                 self.finish(start,"rejected",result["reason"],outcome=side)
@@ -305,9 +311,9 @@ class RemoteAgent(live.Agent):
         super().resolve(now)
         # Registrar una sola vez la liquidación definitiva en la cadena auditable.
         rows = self.db.execute("""SELECT f.start,f.winner,o.cost,o.payout,o.pnl,o.settled_at FROM forecasts f
-            JOIN orders o ON o.market_id=('btc-updown-5m-'||f.start)
+            JOIN orders o ON o.market_id=(?||f.start)
             JOIN bet_attempts b ON b.start=f.start WHERE o.settled_at IS NOT NULL AND NOT EXISTS(
-                SELECT 1 FROM audit_events a WHERE a.start=f.start AND a.kind IN ('settlement','early_sale'))""").fetchall()
+                SELECT 1 FROM audit_events a WHERE a.start=f.start AND a.kind IN ('settlement','early_sale'))""",(self.asset.prefix,)).fetchall()
         for start,winner,cost,payout,pnl,at in rows:
             with self.db:
                 audit.append(self.db,start,"settlement",dict(winner=winner,cost=cost,payout=payout,pnl=pnl,settled_at=at))

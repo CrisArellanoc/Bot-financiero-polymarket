@@ -1,19 +1,32 @@
-# Bot BTC / Polymarket: LLM remoto y simulación
+# Simulador BTC y ETH en Polymarket con LLM remoto
 
-El cerebro del bot es el LLM que se consulta mediante la API del profesor. Decide Up, Down o abstención al abrir cada mercado BTC de cinco minutos. El equipo local captura datos públicos, prepara indicadores deterministas, comprueba límites, mantiene la cartera simulada y muestra la interfaz. El arranque normal no entrena ni ejecuta los MLP históricos y no carga modelos locales.
+El bot consulta el LLM de la API del profesor al abrir cada mercado de cinco minutos. Con `--doble`, BTC y ETH se analizan en paralelo con evidencia y decisiones propias. El equipo local captura datos públicos, prepara indicadores, comprueba límites y mantiene una cartera simulada común. Los modelos locales se reservan para el notebook de investigación.
 
 ## Arranque en PowerShell
 
-Desde la carpeta que contiene `live_paper.py`:
+Si el monitor anterior está abierto, detén el proceso con Ctrl+C. Ejecuta estos comandos desde la carpeta que contiene `live_paper.py`.
 
 ```powershell
 git pull --ff-only
 .\.venv\Scripts\python.exe -m pip install websocket-client==1.9.2
 .\.venv\Scripts\python.exe live_paper.py --verificar-conexion
-.\.venv\Scripts\python.exe live_paper.py
+.\.venv\Scripts\python.exe live_paper.py --exploracion --doble
 ```
 
 Abre [el monitor local](http://127.0.0.1:8765/). Deja la terminal abierta. Ctrl+C detiene el programa; cerrar el navegador no lo detiene. Usa Ctrl+F5 tras actualizar el código. La cartera y su historial se conservan al reiniciar. Con el equipo apagado o el proceso cerrado no se capturan datos.
+
+### Corte de cartera para BTC y ETH
+
+La primera ejecución con `--exploracion --doble` crea una cartera compartida de **100 USD virtuales**. El panel registra el inicio del corte. Las ejecuciones siguientes continúan el mismo corte. Si ya existen las bases anteriores de BTC, el selector de vista incluye sus archivos para consultar movimientos y auditorías en modo lectura. El saldo y los resultados de esos archivos quedan en su periodo original.
+
+| Archivo en `data/` | Uso |
+| --- | --- |
+| `live_paper_exploracion_corte_dual.sqlite` | Saldo, órdenes y presupuesto común del corte |
+| `live_paper_exploracion_corte_dual_btc.sqlite` | Señales, referencias, pronósticos y auditoría de BTC |
+| `live_paper_exploracion_corte_dual_eth.sqlite` | Señales, referencias, pronósticos y auditoría de ETH |
+| `live_paper_exploracion.sqlite` y `live_paper.sqlite` | Historiales previos de BTC, en exploración y modo habitual |
+
+Con `--doble` a secas, el corte habitual usa los mismos nombres sin `_exploracion`. Guarda juntos los tres archivos que forman cada corte.
 
 En una instalación nueva, clona [el repositorio](https://github.com/CrisArellanoc/Bot-financiero-polymarket), entra a su carpeta y crea el entorno con `py -m venv .venv` antes de instalar la dependencia. Se requiere Python 3.12 o superior y Git. Los componentes activos usan biblioteca estándar y el cliente WebSocket; las bibliotecas de aprendizaje automático de `requirements-lock.txt` se necesitan para reproducir la investigación histórica.
 
@@ -34,13 +47,13 @@ Conéctate a la red del profesor o a una VPN autorizada. El cliente verifica TLS
 
 ## Decisión y ejecución simulada
 
-1. Se reciben el libro del mercado próximo, el precio a superar oficial y el spot BTC/USD de Coinbase Exchange. Al abrir se conservan las entradas previas al corte y se consulta directamente el TWAP que publica la página de Polymarket. Si la referencia aún no llegó se espera dentro del plazo inicial. Gamma se consulta después para confirmar el valor.
+1. Cada activo recibe su propio libro, precio a superar oficial y spot BTC/USD o ETH/USD de Coinbase Exchange. Al abrir se conservan las entradas previas al corte y se consulta directamente el TWAP que publica la página de Polymarket. Si la referencia aún no llegó se espera dentro del plazo inicial. Gamma se consulta después para confirmar el valor.
 2. Se envían al LLM los indicadores del libro, el spot de Coinbase, la referencia, el presupuesto y hasta ocho resultados oficiales previos. Los datos congelados y su hash se guardan antes de llamar a la API.
 3. El LLM responde JSON con acción, puntuación Up, justificación breve y referencias de evidencia. La respuesta se valida incluso si el servidor ignora el esquema. No se publica razonamiento interno. Su puntuación es subjetiva y no calibrada; el historial como contexto no cambia sus pesos ni constituye entrenamiento.
 4. La consulta debe enviarse en los primeros 15 segundos. Up/Down pasa a controles deterministas de plazo de entrada, estado y reglas del mercado, antigüedad del libro hasta 12 segundos, spread hasta 0.05, liquidez, mínimo de participaciones y margen estimado después de comisiones de 0.03 por participación. La estrategia habitual cierra la entrada a los 15 segundos. Una respuesta tardía, inválida o ausente produce rechazo. El panel muestra el fallo en ese intervalo y la pestaña lateral conserva su motivo. Abstenerse es una decisión válida.
 5. Solo una compra simulada por mercado se registra con efectivo reservado. La liquidación espera un resultado oficial final de Gamma. Se registran costo, pago y ganancia o pérdida neta y se incorpora el resultado al contexto de consultas posteriores.
 
-La simulación es experimental. Usar un LLM como cerebro no demuestra ventaja predictiva ni rentabilidad. Las operaciones se registran como simulación. El cliente usa lectura pública de Coinbase para BTC/USD y de Polymarket para mercados, libros y resolución.
+La simulación es experimental. Sus resultados dependen de la señal, de los datos disponibles y de los costos. El cliente usa lectura pública de Coinbase para el spot y de Polymarket para mercados, libros y resolución.
 
 ### Lectura de las señales Up y Down
 
@@ -48,13 +61,13 @@ La evidencia de apertura presenta el precio medio del contrato Up y su complemen
 
 En **Evaluación prospectiva del LLM**, elige la versión de apertura y consulta **Señales, compras y resultados por lado**. Puedes comparar cuántas señales emitió, cuántas compras se ejecutaron, qué lado ganó y el resultado financiero por lado. El acierto balanceado pondera Up y Down por igual cuando ambas clases tienen observaciones. La evaluación prospectiva y el resultado neto permiten valorar la nueva política a medida que se resuelven intervalos.
 
-## Apuesta del 3% o mínimo válido del mercado
+## Presupuesto por activo y mínimo del mercado
 
 Capital contable = efectivo disponible + costo de posiciones pendientes. Equivale al capital inicial más resultados realizados; no incluye revalorización de posiciones abiertas. La cuenta nueva comienza con 100 USD virtuales. Una cuenta existente nunca se reinicia al actualizar.
 
-Presupuesto = 3% del capital contable, redondeado hacia abajo al centavo. Con 100 USD corresponde a 3.00 USD; con 90 USD a 2.70 USD y con 103 USD a 3.09 USD. Las comisiones quedan dentro de ese importe. Se admite únicamente el residuo de redondear participaciones a seis decimales y comisión a cinco (como máximo 0.000012 USD), sin exceder el presupuesto.
+En el corte dual, BTC y ETH reciben cada uno un objetivo del **1,5 %** calculado sobre el mismo capital al inicio de cada intervalo y redondeado hacia abajo al centavo. Con 100 USD son **1,50 USD para BTC y 1,50 USD para ETH**. Cada compra se valida por separado. El saldo disponible, la exposición y el límite diario se aplican a la cartera completa. El modo de un solo mercado usa un objetivo del 3 %.
 
-Si el 3% no alcanza el mínimo de participaciones, se compra el mínimo válido, calculando su costo sobre los niveles disponibles e incluyendo comisiones. Este ajuste puede superar el 3%. La cartera vuelve a comprobar el tamaño, el presupuesto y el capital dentro de la transacción. La profundidad insuficiente, el saldo y el límite de exposición total de 30 USD aún pueden rechazar la compra.
+Si el objetivo de un activo queda por debajo del mínimo vigente, el simulador usa el mínimo válido con el costo real del libro y las comisiones. El recibo indica el activo, el importe objetivo y el costo confirmado. Este ajuste puede superar el 1,5 % para una compra o el 3 % combinado. La falta de profundidad, saldo o margen de exposición aún puede rechazar la compra.
 
 El panel incluye el interruptor «Aplicar presupuesto diario de pérdidas». Inicia activado con 35 USD y considera las pérdidas realizadas del día UTC más la exposición abierta y el costo de la nueva compra. Al desactivarlo, la cartera omite esa comprobación en las próximas entradas. El cambio se guarda por cartera y queda en la auditoría; vuelve a activarlo con el mismo interruptor. Una decisión rechazada queda registrada y la siguiente oportunidad es la próxima apertura. La pestaña lateral muestra el motivo operativo y la justificación breve del modelo, además del presupuesto aplicado y el costo confirmado.
 
@@ -62,23 +75,23 @@ La fórmula de comisiones se verifica con los parámetros publicados de cada mer
 
 ## Panel, neuronas y pestaña lateral
 
-La gráfica BTC en USD usa el ticker spot de Coinbase Exchange. El precio a superar corresponde al contrato en Polymarket, que se liquida con el TWAP de Chainlink. La puntuación Up del LLM y la de Laya se dibujan en una escala porcentual del contrato, separada de los dólares. La antigua regresión local no se dibuja como predicción activa en este modo.
+El corte dual muestra juntas las gráficas de BTC y ETH. Cada gráfica usa el ticker spot de su activo en Coinbase Exchange y el precio a superar de su propio contrato en Polymarket. La puntuación Up del LLM y la de Laya se dibujan en una escala porcentual del contrato, separada de los dólares. El selector de activo cambia el detalle de las decisiones, conexiones y evaluación.
 
 La red muestra Polymarket, libro, LLM remoto, riesgo, cartera, resultado oficial y evaluación. Cada neurona representa un módulo con soma, núcleo, dendritas y axón. Los impulsos corresponden a mensajes registrados; no son activaciones internas de la red del proveedor. Selecciona nodos o mensajes para consultar datos y decisiones. La reproducción histórica está identificada y respeta movimiento reducido.
 
-La pestaña lateral de apuestas se abre al recibir un intento nuevo o una actualización de su estado. Distingue preparando/pendiente, ejecutada en simulación, rechazada y abstención. Muestra capital, presupuesto aplicado (3% o mínimo), costo confirmado, lado, modelo, motivo y hashes. Una decisión Up no se presenta como compra ejecutada: la confirmación procede del recibo de la cartera.
+La pestaña lateral de apuestas se abre al recibir un intento nuevo o una actualización de su estado. Distingue preparando/pendiente, ejecutada en simulación, rechazada y abstención. Muestra activo, capital, presupuesto aplicado, costo confirmado, lado, modelo, motivo y hashes. La confirmación de compra procede del recibo de la cartera.
 
-El historial conserva costo, pago, resultado neto y capital realizado. Victoria/pérdida se refiere al resultado neto después de costos. Las operaciones pendientes no cuentan como victorias. La interfaz muestra las últimas 200 apuestas e intentos y totales completos. Los eventos y recibos completos permanecen en SQLite. La viñeta del profesor muestra respuestas remotas recientes y los errores por servicio; no certifica eficacia predictiva.
+El historial de la cartera común identifica el activo de cada compra, salida y liquidación. Conserva costo, pago, resultado neto y capital realizado. Las victorias y pérdidas se cuentan sobre resultado neto después de costos. La interfaz muestra las últimas 200 apuestas e intentos y totales completos. Los eventos y recibos completos permanecen en SQLite. La viñeta del profesor muestra respuestas remotas recientes y errores por servicio.
 
 ### Tomar una ganancia en forma manual
 
-El botón **Tomar ganancia simulada** se habilita cuando el libro del lado comprado permite vender toda la posición con resultado neto positivo. Al pulsarlo, el bot vuelve a consultar el mercado y el libro. Si el precio, la profundidad o las comisiones ya no dejan ganancia, la posición sigue abierta. Una venta confirmada abona el importe neto a la cartera virtual y aparece en el historial con el precio, la comisión y el recibo de auditoría. Sin pulsar el botón, la posición se mantiene hasta el resultado oficial.
+Selecciona BTC o ETH para tomar la ganancia de su posición. El botón **Tomar ganancia simulada** se habilita cuando el libro del lado comprado permite vender toda la posición con resultado neto positivo. Al pulsarlo, el bot vuelve a consultar el mercado y el libro. Si el precio, la profundidad o las comisiones ya no dejan ganancia, la posición sigue abierta. Una venta confirmada abona el importe neto a la cartera virtual y aparece en el historial con el activo, el precio, la comisión y el recibo de auditoría. Sin pulsar el botón, la posición se mantiene hasta el resultado oficial.
 
 Cada mercado registra la primera oportunidad rentable y la salida confirmada, cuando la hay. Tras la publicación del resultado, estos datos comparan el neto de vender con el neto de mantener. En **Reajuste de la red con salidas anticipadas**, el notebook entrena una red de 10 neuronas con dichos ejemplos y reserva un periodo cronológico para evaluar. Las observaciones del mismo mercado permanecen juntas. El entrenamiento del notebook usa el archivo SQLite en modo lectura. El bot sigue consultando Qwen por chat para las señales de apertura.
 
 ## Historial auditable
 
-Cada intento tiene enlaces a `/api/audit?start=APERTURA_UNIX`. También puedes abrir [la exportación completa](http://127.0.0.1:8765/api/audit) y guardarla como JSON desde el navegador. Incluye evidencia congelada, respuesta validada, propuesta, confirmación o rechazo, orden y resolución. Los importes contables se conservan como texto decimal.
+Cada intento tiene un enlace a su auditoría. En el corte dual, la ruta `/api/audit?asset=BTC&start=APERTURA_UNIX` identifica el activo y el intervalo. También puedes abrir la exportación completa de [BTC](http://127.0.0.1:8765/api/audit?asset=BTC) o de [ETH](http://127.0.0.1:8765/api/audit?asset=ETH) y guardarla como JSON. Incluye evidencia congelada, respuesta validada, propuesta, confirmación o rechazo, orden y resolución. Los importes contables se conservan como texto decimal.
 
 `audit_events` encadena recibos SHA-256; `chain_verified`, `decision_hashes_verified` y `receipts_verified` revisan su integridad y la concordancia con los registros de decisión y cartera. Esta verificación local detecta modificaciones, pero no es una firma externa ni impide que alguien con control completo de la base reescriba toda la cadena. Guarda exportaciones por separado si necesitas un testigo externo. Los registros anteriores a esta adaptación se conservan, pero no se inventan recibos retrospectivos (`audit_coverage=no_remote_receipt`).
 
@@ -86,13 +99,13 @@ Un reinicio no repite consultas o apuestas de un mismo intervalo. Si se interrum
 
 ## Datos en vivo
 
-Gamma y CLOB se consultan para mercados, libros y resultados. Se prefiere `eventMetadata.priceToBeat` del evento exacto. Si Gamma aún no lo publica, se consulta el precio de apertura TWAP que usa la página de Polymarket, con símbolo BTC, variante de cinco minutos, inicio y cierre exactos, `twapEnabled=true` y `twapLookbackSeconds=60`. Se muestra su procedencia hasta que Gamma confirma el valor. Si esa consulta tampoco entrega un dato válido, se acepta únicamente el TWAP de Chainlink con timestamp exactamente igual a la apertura.
+Gamma y CLOB se consultan para mercados, libros y resultados. Se prefiere `eventMetadata.priceToBeat` del evento exacto. Si Gamma aún no lo publica, se consulta el precio de apertura TWAP que usa la página de Polymarket, con el símbolo del activo, variante de cinco minutos, inicio y cierre exactos, `twapEnabled=true` y `twapLookbackSeconds=60`. Se muestra su procedencia hasta que Gamma confirma el valor. Si esa consulta tampoco entrega un dato válido, se acepta únicamente el TWAP de Chainlink con timestamp exactamente igual a la apertura.
 
-La consulta web sin parámetros TWAP devuelve una apertura spot que puede diferir del valor oficial. La serie spot de Coinbase se usa para la línea de BTC/USD y como señal para la inferencia. `btc_target_revisions` conserva revisiones y procedencia. Si cambia la referencia durante la consulta al modelo, se registra un rechazo. Cuando falta toda referencia del intervalo exacto, la entrada queda pendiente dentro de su plazo y fuera de él se registra el motivo. El monitor enlaza el mismo intervalo en Polymarket.
+La consulta web sin parámetros TWAP devuelve una apertura spot que puede diferir del valor oficial. Coinbase aporta la gráfica spot de cada activo y sus señales de inferencia. `btc_target_revisions` conserva revisiones y procedencia dentro del archivo de análisis correspondiente. Si cambia la referencia durante la consulta al modelo, se registra un rechazo. Cuando falta toda referencia del intervalo exacto, la entrada queda pendiente dentro de su plazo y fuera de él se registra el motivo. El monitor enlaza el mismo intervalo en Polymarket.
 
-### BTC/USD spot de Coinbase Exchange
+### Spot de Coinbase Exchange
 
-El flujo público en `wss://ws-feed.exchange.coinbase.com` usa los canales `ticker` y `heartbeat` para `BTC-USD`. El bot valida el par y la frescura, reconecta ante interrupciones y conserva en SQLite la primera cotización válida por segundo con su hora de negociación y de recepción. La serie spot conserva hasta 24 horas cuando llegan datos nuevos. Se etiqueta como Coinbase en la gráfica, la auditoría y el flujo de comunicación. [Documentación de Coinbase](https://docs.cdp.coinbase.com/exchange/websocket-feed/channels#ticker-channel)
+El flujo público en `wss://ws-feed.exchange.coinbase.com` usa `ticker` y `heartbeat` para `BTC-USD` y, con `--doble`, `ETH-USD`. El bot valida el par y la frescura, reconecta ante interrupciones y conserva en SQLite la primera cotización válida por segundo con su hora de negociación y de recepción. Cada serie spot conserva hasta 24 horas cuando llegan datos nuevos. [Documentación de Coinbase](https://docs.cdp.coinbase.com/exchange/websocket-feed/channels#ticker-channel)
 
 En el pronóstico y la reevaluación se usa el spot de Coinbase como señal. Las nuevas versiones de consulta identifican el cambio de fuente. El precio a superar y la resolución se leen de Polymarket. Una compra requiere spot reciente de Coinbase y una referencia válida de Polymarket dentro de su ventana de entrada. Si Gamma todavía no la publica, se espera o se registra el rechazo.
 
@@ -101,6 +114,8 @@ La conexión de lectura [PolyBolt](https://docs.polymarket.com/api-reference/liv
 ## Investigación anterior
 
 `Analisis_modelos_BTC.ipynb` conserva las gráficas y métricas de nueve modelos y 60 configuraciones iniciales. Los modelos, capturas y reportes locales permiten reproducir esos experimentos con `training.py`, `optimize.py` y `yahoo_predictor.py`, instalando `requirements-lock.txt`. No se ejecutan automáticamente en el modo LLM.
+
+En la sección 7 del notebook, elige `btc-dual` o `eth-dual` para el corte de exploración actual, o `btc-archivo` para el historial previo de exploración. La sección 8 usa la misma selección para revisar ventas anticipadas. Cada lectura usa solo el archivo de análisis del activo elegido y sus etiquetas oficiales.
 
 El mejor promedio exploratorio inicial fue 54.64% frente a 51.99%, sin mejora estable en todos los periodos. El MLP de Yahoo obtuvo 51.80% sobre 3,448 velas históricas, que no demuestra rentabilidad en Polymarket. Los 303 ejemplos finales del experimento inicial siguen reservados. Los reportes antiguos describen su versión y no deben interpretarse como estado operativo actual. Referencia: [resultados de la etapa inicial](docs/RESULTADOS_ETAPA_2.md).
 

@@ -6,6 +6,7 @@ import math
 import time
 
 from remote_models import RemoteModelError, RemoteModelTimeout, _Endpoint
+from paper_db import BTC
 
 
 REVISION = "llm-paper-v4"
@@ -124,13 +125,14 @@ def validate_decision(value, observed_refs, exploration=False):
 
 class RemoteBrain:
     """Reutiliza el endpoint de chat del profesor, sin pesos ni cálculo predictivo local."""
-    def __init__(self, endpoint):
+    def __init__(self, endpoint, asset=BTC):
         self.endpoint = endpoint
+        self.asset = asset
         self.name = endpoint.model or "LLM remoto (automático)"
 
     @classmethod
-    def from_env(cls, settings):
-        return cls(_Endpoint.from_settings(settings,"SUPERVISOR",require_model=False))
+    def from_env(cls, settings, asset=BTC):
+        return cls(_Endpoint.from_settings(settings,"SUPERVISOR",require_model=False),asset)
 
     def prepare_model(self, timeout):
         if not self.endpoint.model:
@@ -167,7 +169,7 @@ class RemoteBrain:
             instruction += (" E6 aporta retornos, rango y volumen antes de abrir. E7 es una referencia estadística "
                             "por banda del libro, previa y orientativa. Contrasta ambos con E0 y E1. "
                             "Si falta una muestra, trátala como desconocida. E7 no es una orden ni incluye comisiones.")
-        response = endpoint.chat(instruction,evidence,schema)
+        response = endpoint.chat(instruction.replace("BTC",self.asset.symbol),evidence,schema)
         if probability_first:
             if (not isinstance(response,dict) or set(response) != {"p_up","reason","refs"}
                     or type(response["p_up"]) not in (int,float)):

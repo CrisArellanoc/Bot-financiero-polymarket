@@ -219,7 +219,7 @@ class RemotePaperTests(unittest.TestCase):
   self.decide()
   self.assertEqual(snapshot(self.path)['bet_attempts'][0]['status'],'filled_paper')
   self.assertEqual(self.agent.ledger.cash,95)
-  self.assertIn('mínimo válido aplicado: 5',snapshot(self.path)['bet_attempts'][0]['reason'])
+  self.assertRegex(snapshot(self.path)['bet_attempts'][0]['reason'],r'(?i)mínimo válido aplicado:? 5')
  def test_hash_chain_detects_evidence_and_event_edits(self):
   self.decide()
   with self.db:self.db.execute("UPDATE brain_decisions SET evidence='{}'")

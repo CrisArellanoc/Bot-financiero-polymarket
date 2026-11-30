@@ -209,7 +209,7 @@ def period_scores(scores,kind):
     return result[-30:] if kind=="day" else result
 
 
-def evaluate(db,now=None):
+def evaluate(db,now=None,market_prefix="btc-updown-5m-"):
     now = time.time() if now is None else now
     records = [dict(r) for r in db.execute("""SELECT b.*,f.winner,f.labeled FROM brain_decisions b
         LEFT JOIN forecasts f USING(start) ORDER BY b.start""")]
@@ -259,7 +259,7 @@ def evaluate(db,now=None):
         key=found[1] if found else (attempt["model"] or "Sin modelo","sin-consulta")
         buckets[key]["attempts"].append(attempt)
     remote_orders=[]
-    attempts_by_market={f"btc-updown-5m-{r['start']}":r for r in attempts}
+    attempts_by_market={market_prefix+str(r["start"]):r for r in attempts}
     for order in orders:
         attempt=attempts_by_market.get(order["market_id"])
         if attempt is None:
@@ -316,7 +316,7 @@ def evaluate(db,now=None):
                 note="Evaluación prospectiva descriptiva. No calibra ni modifica el LLM. Versiones comparadas en periodos distintos no prueban superioridad.")
 
 
-def snapshot(db):
+def snapshot(db,market_prefix="btc-updown-5m-"):
     """Reutilizar cálculos mientras solo cambian cotizaciones, no decisiones o resultados."""
     path=db.execute("PRAGMA database_list").fetchone()[2]
     key=(tuple(db.execute("SELECT count(*),max(id) FROM audit_events").fetchone()),
@@ -326,12 +326,12 @@ def snapshot(db):
          tuple(db.execute("SELECT count(*),count(settled_at),max(settled_at),sum(CAST(pnl AS REAL)) FROM orders").fetchone()))
     # Las conexiones en memoria no tienen identidad persistente y no comparten caché.
     if not path:
-        return evaluate(db)
+        return evaluate(db,market_prefix=market_prefix)
     with _lock:
         stored=_cache.get(path)
         if stored and stored[0]==key:
             return stored[1]
-        result=evaluate(db)
+        result=evaluate(db,market_prefix=market_prefix)
         _cache[path]=(key,result);_cache.move_to_end(path)
         while len(_cache)>8:
             _cache.popitem(last=False)
