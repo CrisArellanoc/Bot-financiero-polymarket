@@ -28,7 +28,8 @@ def tables(db):
     """)
     # Migración aditiva: los tiempos anteriores quedan desconocidos, no se inventan.
     columns={row[1] for row in db.execute("PRAGMA table_info(brain_decisions)")}
-    for name,kind in (("requested_at","REAL"),("completed_at","REAL"),("response_valid","INTEGER"),("prompt_version","TEXT")):
+    for name,kind in (("requested_at","REAL"),("completed_at","REAL"),("response_valid","INTEGER"),("prompt_version","TEXT"),
+                      ("entry_window_seconds","REAL")):
         if name not in columns:
             db.execute(f"ALTER TABLE brain_decisions ADD COLUMN {name} {kind}")
 
@@ -85,7 +86,8 @@ def export(path,start=None):
             if row.get("requested_at") is not None:
                 request_payload=requests[-1]["payload"] if requests and isinstance(requests[-1]["payload"],dict) else {}
                 consistent &= (request_payload.get("requested_at")==row["requested_at"] and
-                               request_payload.get("prompt_version")==row.get("prompt_version"))
+                               request_payload.get("prompt_version")==row.get("prompt_version") and
+                               request_payload.get("entry_window_seconds")==row.get("entry_window_seconds"))
             if row["response"] is not None:
                 consistent &= bool(replies and isinstance(replies[-1]["payload"],dict) and replies[-1]["payload"].get("decision_hash")==row["decision_hash"])
                 if row.get("completed_at") is not None:

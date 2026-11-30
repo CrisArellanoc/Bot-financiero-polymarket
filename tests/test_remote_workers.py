@@ -94,6 +94,35 @@ class RemoteWorkerTests(unittest.TestCase):
             finally:
                 agent.ledger.close()
 
+    def test_laya_uses_frozen_inputs_after_the_primary_llm_finishes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "paper.sqlite"
+            agent = Agent(path)
+            try:
+                inputs = [.48,.02,0,0,0]
+                with agent.db:
+                    agent.db.execute("INSERT INTO forecasts(start,x) VALUES(3000,?)", (json.dumps(inputs),))
+                    agent.db.execute("INSERT INTO brain_decisions(start,status) VALUES(3000,'pending')")
+                stop = Mock()
+                predictor = Mock()
+                predictor.name = "Laya"
+                predictor.predict.return_value = .6
+                stop.is_set.side_effect = [False,False,True]
+                with patch("laya_shadow.time.time", return_value=3006) as clock:
+                    def advance(delay):
+                        if clock.return_value == 3006:
+                            predictor.predict.assert_not_called()
+                            with agent.db:
+                                agent.db.execute("UPDATE brain_decisions SET status='ok' WHERE start=3000")
+                            clock.return_value = 3022
+                    stop.wait.side_effect = advance
+                    run(path,None,stop,predictor,brain_entry_window=30)
+                predictor.predict.assert_called_once_with(inputs)
+                result = snapshot(path,3000)["laya"]
+                self.assertEqual((result["ready"],result["p"]),(3022,.6))
+            finally:
+                agent.ledger.close()
+
     def test_market_error_and_recovery_preserve_the_last_success_time(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/"paper.sqlite"

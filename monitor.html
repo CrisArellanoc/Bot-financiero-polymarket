@@ -1000,7 +1000,8 @@
             Solo puntuaciones válidas emitidas en los primeros 15 segundos, con entradas previas a
             la apertura y resultado oficial confirmado. Brier, log loss y calibración incluyen
             abstenciones con puntuación numérica; acierto y matriz usan señales Up/Down. Las
-            apuestas se evalúan aparte. Los tiempos antiguos sin instrumentación quedan sin medir.
+            apuestas se evalúan aparte, incluidas las compras hechas con respuestas del plazo
+            ampliado de exploración. Los tiempos antiguos sin instrumentación quedan sin medir.
           </p>
           <p class="section-note">
             La referencia histórica usa únicamente resultados publicados antes de cada apertura, con
@@ -2430,13 +2431,14 @@
             "Intervalos / señales / abstenciones",
             `${c.intervals} / ${c.signals} / ${c.abstentions}`,
           ],
-          ["Errores API / respuestas tardías", `${c.api_failures} / ${c.late_responses}`],
+          ["Errores API / válidas después de 15 s", `${c.api_failures} / ${c.late_responses}`],
+          ["Válidas en el plazo ampliado de exploración", String(c.valid_in_extra_time ?? 0)],
           [
             "Rechazos tras señal válida / preparando",
             `${c.risk_rejections} / ${c.statuses.pending}`,
           ],
           ["Consultas / terminadas / válidas", `${a.requests} / ${a.completed} / ${a.valid}`],
-          ["Respuestas válidas / dentro de plazo", pct(a.valid_rate) + " / " + pct(a.on_time_rate)],
+          ["Respuestas válidas / dentro de 15 s", pct(a.valid_rate) + " / " + pct(a.on_time_rate)],
           [
             "Latencia mediana / percentil 95",
             evalNumber(a.median_seconds, 3) + " / " + evalNumber(a.p95_seconds, 3) + " s",
@@ -2522,11 +2524,15 @@
         const origin = model && status?.state !== "unconfigured" ? "Modelo remoto · " + model : "API del profesor"
         if (decision?.action) {
           const completed = decision.completed_at ?? decision.ready
+          const inExtra = decision.entry_window_seconds > 15 && completed > decision.start + 15 &&
+            completed <= decision.start + decision.entry_window_seconds
           return {
             origin,
             signal: decision.action.toLowerCase() === "abstain" ? "Abstención" : decision.action,
             rationale: decision.rationale ?? "Respuesta validada para este intervalo.",
-            timing: completed != null ? "Respuesta validada · " + local(completed) : "Respuesta validada",
+            timing: completed != null
+              ? "Respuesta validada · " + local(completed) + (inExtra ? " · Plazo ampliado de exploración" : "")
+              : "Respuesta validada",
           }
         }
         if (decision?.status === "timeout" || decision?.status === "error") {
@@ -2548,7 +2554,10 @@
             origin,
             signal: accepting ? "Consultando al LLM" : "Plazo de apertura cerrado",
             rationale: accepting ? "La solicitud ya se envió al servidor." : "La consulta aún no tiene una respuesta registrada.",
-            timing: decision.requested_at != null ? "Solicitud enviada · " + local(decision.requested_at) : "",
+            timing: decision.requested_at != null
+              ? "Solicitud enviada · " + local(decision.requested_at) +
+                (decision.entry_window_seconds > 15 ? " · Hasta " + decision.entry_window_seconds + " s desde la apertura" : "")
+              : "",
           }
         }
         if (attempt || !accepting || status?.state === "unconfigured") {

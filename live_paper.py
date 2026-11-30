@@ -33,6 +33,7 @@ from polymarket_public import CLOB, GAMMA, DataError, get_json, inspect_book, in
 RULE_HASH = "485ceb1dabc4aa12fb42c76184563b7378f01e5de9ded73df049c0d191cd5ad1"
 SOURCE = "https://data.chain.link/streams/btc-usd-twap-60s-streams"
 LIMITS = Limits("15", "30", "35", "0.03", "0.05", 12, 15)
+EXPLORATION_ENTRY_SECONDS = 30
 SHARES = Decimal(20)
 API_ERRORS = (ValueError, KeyError, TypeError, IndexError, HTTPError, URLError, TimeoutError, OSError)
 
@@ -415,12 +416,15 @@ def snapshot(path, selected=None):
         brain_status = rows("SELECT at,state,detail,model FROM brain_status WHERE id=1")
         brain = None
         if brain_status:
-            brain_decision = rows("""SELECT start,ready,p_up,action,rationale,model,status,detail,requested_at,completed_at
+            brain_decision = rows("""SELECT start,ready,p_up,action,rationale,model,status,detail,requested_at,completed_at,
+                entry_window_seconds
                 FROM brain_decisions WHERE start=?""",(focus,))
             brain_attempt = rows("SELECT status,reason FROM bet_attempts WHERE start=?",(focus,))
-            brain = dict(status=brain_status[0],decision=next(iter(brain_decision),None),
+            decision = next(iter(brain_decision),None)
+            entry_window = (decision and decision["entry_window_seconds"]) or LIMITS.entry_deadline_seconds
+            brain = dict(status=brain_status[0],decision=decision,
                          attempt=next(iter(brain_attempt),None),
-                         accepting=focus==current and time.time()<=focus+LIMITS.entry_deadline_seconds)
+                         accepting=focus==current and time.time()<=focus+entry_window)
         attempts = rows("SELECT b.*,o.pnl AS settled_pnl,o.payout AS settled_payout,d.rationale FROM bet_attempts b LEFT JOIN brain_decisions d ON d.start=b.start LEFT JOIN orders o ON o.market_id=('btc-updown-5m-'||b.start) ORDER BY b.id DESC LIMIT 200")
         models = rows("SELECT n,ready,report FROM models ORDER BY n DESC LIMIT 1")
         if models:
@@ -608,7 +612,7 @@ def serve(args, config):
         try:
             supervisor = RemoteSupervisor.from_env(config)
             Thread(target=local_observer.observe, args=(args.db, "Remoto · "+supervisor.name, stop, supervisor),
-                   kwargs={"opening_deadline": LIMITS.entry_deadline_seconds if brain else 0},
+                   kwargs={"opening_deadline": agent.entry_window_seconds if brain else 0},
                    daemon=True).start()
         except RemoteModelError as exc:
             local_observer.status(agent.db, "Supervisor remoto", str(exc))
@@ -622,7 +626,9 @@ def serve(args, config):
         worker.start()
     try:
         predictor = RemoteLaya.from_env(config)
-        Thread(target=laya_shadow.run, args=(args.db,"models/laya-en",stop,predictor), daemon=True).start()
+        Thread(target=laya_shadow.run, args=(args.db,"models/laya-en",stop,predictor),
+               kwargs={"brain_entry_window": agent.entry_window_seconds if brain else None},
+               daemon=True).start()
     except RemoteModelError as exc:
         with agent.db:
             agent.db.execute("INSERT OR REPLACE INTO laya_status VALUES(1,?)", (str(exc),))

@@ -36,7 +36,7 @@ def predict(model, values):
     return result
 
 
-def run(path, directory, stop, remote=None):
+def run(path, directory, stop, remote=None, *, brain_entry_window=None):
     with closing(sqlite3.connect(path, timeout=10)) as db:
         def status(detail, state="waiting", success=False):
             with db:
@@ -57,12 +57,15 @@ def run(path, directory, stop, remote=None):
             status(str(exc), "error")
             return
         status(source + " · esperando apertura")
+        sample_window = brain_entry_window+5 if brain_entry_window is not None else 15
         while not stop.is_set():
             now = time.time()
             start = int(now)//300*300
-            if now-start < 15:
+            if now-start < sample_window:
                 row = db.execute("""SELECT x FROM forecasts WHERE start=? AND x IS NOT NULL
-                    AND NOT EXISTS(SELECT 1 FROM laya_predictions WHERE start=?)""", (start,start)).fetchone()
+                    AND NOT EXISTS(SELECT 1 FROM brain_decisions WHERE start=? AND status='pending' AND ?)
+                    AND NOT EXISTS(SELECT 1 FROM laya_predictions WHERE start=?)""",
+                    (start,start,brain_entry_window is not None,start)).fetchone()
                 if row:
                     score = None
                     try:
@@ -89,7 +92,7 @@ def run(path, directory, stop, remote=None):
                                    (start,ready,"Laya","Supervisor",message,json.dumps(evidence)))
                     status(source + " · " + detail, "ok" if score is not None else "error", score is not None)
             remaining = 300-time.time()%300
-            stop.wait(min(0.4 if now-start < 15 else 10, remaining))
+            stop.wait(min(0.4 if now-start < sample_window else 10, remaining))
 
 
 if __name__ == "__main__":

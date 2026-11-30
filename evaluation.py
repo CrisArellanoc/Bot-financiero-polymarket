@@ -9,7 +9,7 @@ import statistics
 from threading import Lock
 import time
 
-REVISION = "evaluation-v2"
+REVISION = "evaluation-v3"
 _cache = OrderedDict()
 _lock = Lock()
 
@@ -185,8 +185,15 @@ def evaluate(db,now=None):
         record_by_start[record["start"]]=(record,key)
         buckets[key]["records"].append(record)
         validated = record.get("response_valid")==1 or (record.get("response_valid") is None and record["status"]=="ok" and bool(record["response"]))
-        on_time = validated and finite(record["ready"]) and record["start"]<=record["ready"]<=record["start"]+15
+        start, ready = record["start"], record["ready"]
+        opening_cutoff = start+15
+        on_time = validated and finite(ready) and start<=ready<=opening_cutoff
         record["validated"],record["on_time"] = bool(validated),bool(on_time)
+        record["after_opening"] = validated and finite(ready) and ready>opening_cutoff
+        entry_window = record.get("entry_window_seconds")
+        requested = record.get("requested_at")
+        record["in_extra_time"] = (record["after_opening"] and finite(entry_window) and finite(requested)
+            and start<=requested<=opening_cutoff and ready<=start+entry_window)
         evidence=decoded(record["evidence"])
         observed=evidence.get("inputs_available_at")
         known_inputs=finite(observed) and observed<=record["start"]
@@ -218,7 +225,8 @@ def evaluate(db,now=None):
         completed=[r for r in rows if finite(r.get("requested_at")) and finite(r.get("completed_at")) and r["completed_at"]>=r["requested_at"]]
         latency=[r["completed_at"]-r["requested_at"] for r in completed]
         directional=[r for r in rows if r["on_time"] and r["action"] in ("Up","Down")]
-        directional_starts={r["start"] for r in directional}
+        directional_starts={r["start"] for r in rows
+                            if (r["on_time"] or r["in_extra_time"]) and r["action"] in ("Up","Down")}
         statuses={s:sum(r["status"]==s for r in observed) for s in ("pending","filled_paper","rejected","abstained")}
         by_side = {}
         for side in ("Up", "Down"):
@@ -237,7 +245,8 @@ def evaluate(db,now=None):
                         signals=len(directional),signal_rate=ratio(len(directional),len(observed)),
                         abstentions=sum(r["on_time"] and r["action"]=="abstain" for r in rows),
                         api_failures=sum(r.get("response_valid")==0 for r in rows),
-                        late_responses=sum(r["validated"] and not r["on_time"] for r in rows),
+                        late_responses=sum(r["after_opening"] for r in rows),
+                        valid_in_extra_time=sum(r["in_extra_time"] for r in rows),
                         risk_rejections=sum(a["status"]=="rejected" and a["start"] in directional_starts for a in observed),
                         statuses=statuses),
                     api=dict(requests=sum(finite(r.get("requested_at")) for r in rows),completed=len(completed),

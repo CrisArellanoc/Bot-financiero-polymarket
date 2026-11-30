@@ -33,3 +33,10 @@ test("La vista distingue una consulta pendiente, una ventana sin consulta y una 
   assert.equal(valid.signal, "Abstención")
   assert.equal(valid.timing, "Respuesta validada · 3010")
 })
+
+test("La respuesta después de 15 segundos indica si seguía dentro del plazo de exploración", () => {
+  const request = { start: 3000, status: "pending", requested_at: 3006, entry_window_seconds: 30 }
+  assert.match(view({ decision: request, accepting: true }).timing, /Hasta 30 s/)
+  assert.match(view({ decision: { ...request, action: "Up", completed_at: 3022 } }).timing, /Plazo ampliado/)
+  assert.doesNotMatch(view({ decision: { ...request, action: "Up", completed_at: 3031 } }).timing, /Plazo ampliado/)
+})

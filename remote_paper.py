@@ -80,6 +80,10 @@ class RemoteAgent(live.Agent):
             self.db.execute("INSERT OR REPLACE INTO brain_status VALUES(1,?,?,?,?)",
                             (time.time(),state,detail,self.brain.name if self.brain else "LLM sin configurar"))
 
+    @property
+    def entry_window_seconds(self):
+        return live.EXPLORATION_ENTRY_SECONDS if self.exploration else live.LIMITS.entry_deadline_seconds
+
     def finish(self,start,status,reason,actual_cost=None,outcome=None):
         with self.db:
             hashed = audit.append(self.db,start,"bet_receipt",dict(status=status,reason=reason,
@@ -94,8 +98,10 @@ class RemoteAgent(live.Agent):
         if self.db.execute("SELECT 1 FROM bet_attempts WHERE start=?",(start,)).fetchone():
             return
         now = time.time()
-        deadline = start+live.LIMITS.entry_deadline_seconds
-        if start <= now < deadline-3 and self.brain:
+        request_deadline = start+live.LIMITS.entry_deadline_seconds
+        deadline = start+self.entry_window_seconds
+        target_wait_until = request_deadline if self.exploration else request_deadline-3
+        if start <= now < target_wait_until and self.brain:
             # La referencia se publica al abrir. Esperar su llegada evita rechazar
             # por una carrera entre el hilo de datos y el corte de apertura.
             target_ready = self.db.execute("SELECT 1 FROM btc_targets WHERE start=? AND seen<=? AND source IN (?,?,?,?)",(start,now,*btc_reference.TARGET_SOURCES)).fetchone()
@@ -108,8 +114,8 @@ class RemoteAgent(live.Agent):
                 VALUES(?,?,'pending','Preparando evidencia de apertura',?,?,?)""",
                             (start,now,str(capital),str(stake),self.brain.name if self.brain else "Sin configurar"))
         try:
-            if not start <= now <= deadline:
-                raise ValueError("Apertura perdida; no se apuesta fuera de los primeros 15 segundos")
+            if not start <= now <= request_deadline:
+                raise ValueError("Apertura perdida; la consulta debe iniciarse en los primeros 15 segundos")
             if self.db.execute("SELECT 1 FROM forecasts WHERE start=?",(start,)).fetchone():
                 raise ValueError("El intervalo ya fue procesado; no se sustituye su decisión")
             if not self.brain:
@@ -145,10 +151,12 @@ class RemoteAgent(live.Agent):
             if version == PROBABILITY_VERSION:
                 evidence["forecast_method"] = "probability_first"
             if self.exploration:
-                evidence["prompt_version"] += "/comparacion-v2"
+                evidence["prompt_version"] += f"/comparacion-v2/entrada{self.entry_window_seconds}s"
             version = opening_memory.add_context(self.db,start,x,evidence)
             hashed = audit.digest(evidence)
             requested_at=time.time()
+            if requested_at > request_deadline:
+                raise ValueError("Los datos se prepararon después del plazo de 15 segundos para consultar al LLM")
             with self.db:
                 self.db.execute("INSERT INTO forecasts(start,x,seen,version,eligible) VALUES(?,?,?,'LLM pendiente',0)",
                                 (start,live.dump(x),available))
@@ -157,13 +165,15 @@ class RemoteAgent(live.Agent):
                                 (start,self.brain.name,audit.canonical(evidence),hashed))
                 self.db.execute("UPDATE bet_attempts SET evidence_hash=?,reason='Consultando API del profesor' WHERE start=?",
                                 (hashed,start))
-                self.db.execute("UPDATE brain_decisions SET requested_at=?,prompt_version=? WHERE start=?",
-                                (requested_at,version,start))
+                self.db.execute("UPDATE brain_decisions SET requested_at=?,prompt_version=?,entry_window_seconds=? WHERE start=?",
+                                (requested_at,version,self.entry_window_seconds,start))
                 audit.append(self.db,start,"brain_request",dict(evidence=evidence,evidence_hash=hashed,
-                             requested_at=requested_at,prompt_version=version))
+                             requested_at=requested_at,prompt_version=version,entry_window_seconds=self.entry_window_seconds))
                 self.emit(start,"Libro","LLM","Evidencia de apertura enviada al servidor",evidence_hash=hashed,datos=evidence)
             self.status("busy","LLM remoto analizando la apertura")
             service_status.teacher(self.db,"brain","busy")
+            if time.time()>request_deadline:
+                raise ValueError("Se cerró el plazo de 15 segundos para enviar la consulta de apertura")
             remaining = deadline-time.time()
             if remaining <= 0:
                 raise RemoteModelTimeout("Se agotó el plazo de decisión remota")
@@ -187,7 +197,7 @@ class RemoteAgent(live.Agent):
             service_status.teacher(self.db,"brain","ok",True)
             self.status("ok","Respuesta del LLM recibida; se validan límites de simulación")
             if ready > deadline:
-                raise ValueError("Respuesta del LLM posterior a la ventana de entrada; no se apuesta")
+                raise ValueError(f"Respuesta del LLM después de los {self.entry_window_seconds} s permitidos para la entrada")
             if answer["action"] == "abstain":
                 self.finish(start,"abstained","Abstención del LLM: "+answer["reason"])
                 return
@@ -214,13 +224,16 @@ class RemoteAgent(live.Agent):
                 model_version="LLM · "+self.brain.name,market_id=live.slug(start),outcome=side,
                 best_bid=top["best_bid"],asks=[[v["price"],v["size"]] for v in book["asks"]],
                 model_approved=True,costs_verified=True,rules_verified=True,market_open=True,
+                entry_window_seconds=self.entry_window_seconds,
                 stake_fraction="0.03",stake_budget=str(stake),capital_basis=str(capital),
                 stake_policy="three_percent_or_minimum",fee_market={key:raw.get(key) for key in ("feesEnabled","feeSchedule","orderMinSize")})
             with self.db:
                 self.db.execute("UPDATE bet_attempts SET capital=?,stake=?,outcome=? WHERE start=?",
                                 (str(capital),str(stake),side,start))
                 audit.append(self.db,start,"paper_proposal",proposal)
-            result = self.ledger.buy(proposal,replace(live.LIMITS,max_order_cost=str(stake),require_net_edge=not self.exploration))
+            limits = replace(live.LIMITS,entry_deadline_seconds=self.entry_window_seconds,
+                             max_order_cost=str(stake),require_net_edge=not self.exploration)
+            result = self.ledger.buy(proposal,limits)
             if result["status"] == "filled_paper":
                 self.finish(start,"filled_paper",
                     f"Apuesta simulada ejecutada. Objetivo 3%: {requested_stake} USD; mínimo válido aplicado: {stake} USD."

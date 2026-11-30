@@ -136,6 +136,50 @@ class RemotePaperTests(unittest.TestCase):
   self.assertEqual(snapshot(self.path)['bet_attempts'][0]['status'],'rejected')
   self.assertEqual(self.agent.ledger.cash,100)
 
+ def test_exploration_accepts_a_valid_answer_at_second_22_and_reads_a_fresh_book(self):
+  self.agent.exploration=True
+  def respond(evidence,timeout):
+   self.assertEqual(timeout,24)
+   self.clock.return_value=3022
+   return dict(action="Up",p_up=.8,reason="E0 favorece Up",refs=["E0"])
+  self.brain.decide.side_effect=respond
+  with patch('live_paper.time.time',return_value=3006) as self.clock, \
+       patch('live_paper.market_for',return_value=({},self.view,self.raw)), \
+       patch('live_paper.orderbook',return_value=(self.book,{'best_bid':.49,'best_ask':.50},3022,3021)):
+   self.agent.decide(3000)
+   self.agent.decide(3000)
+  self.brain.decide.assert_called_once()
+  state=snapshot(self.path,3000)
+  self.assertEqual(state['brain']['attempt']['status'],'filled_paper')
+  self.assertEqual(state['brain']['decision']['entry_window_seconds'],30)
+  self.assertEqual(state['evaluation']['overall']['coverage']['valid_on_time'],0)
+  self.assertEqual(state['evaluation']['overall']['coverage']['valid_in_extra_time'],1)
+  report=audit.export(self.path,3000)
+  self.assertTrue(report['chain_verified'] and report['decision_hashes_verified'] and report['receipts_verified'])
+  request=next(e for e in report['events'] if e['kind']=='brain_request')
+  self.assertEqual(request['payload']['entry_window_seconds'],30)
+  self.assertIn('/entrada30s',request['payload']['prompt_version'])
+
+ def test_exploration_rejects_a_late_request_or_a_book_read_past_the_deadline(self):
+  self.agent.exploration=True
+  with patch('live_paper.time.time',return_value=3016):
+   self.agent.decide(3000)
+  self.brain.decide.assert_not_called()
+  self.assertEqual(self.db.execute('SELECT status FROM bet_attempts').fetchone(),('rejected',))
+  with self.db:
+   for table in ('bet_attempts','forecasts','audit_events'):self.db.execute('DELETE FROM '+table)
+  def late_book(*unused):
+   self.clock.return_value=3031
+   return self.book,{'best_bid':.49,'best_ask':.50},3031,3030
+  with patch('live_paper.time.time',return_value=3006) as self.clock, \
+       patch('live_paper.market_for',return_value=({},self.view,self.raw)), \
+       patch('live_paper.orderbook',side_effect=late_book):
+   self.agent.decide(3000)
+  self.assertEqual(self.db.execute('SELECT count(*) FROM orders').fetchone()[0],0)
+  status,reason=self.db.execute('SELECT status,reason FROM bet_attempts').fetchone()
+  self.assertEqual(status,'rejected')
+  self.assertIn('ventana de entrada',reason)
+
  def test_timeout_closes_the_attempt_and_keeps_its_real_timestamp(self):
   def time_out(evidence,timeout):
    self.assertEqual(timeout,13)
