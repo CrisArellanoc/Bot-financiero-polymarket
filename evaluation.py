@@ -317,6 +317,8 @@ def evaluate(db,now=None,market_prefix="btc-updown-5m-"):
         groups.append(dict(key=f"{model}|{version}",model=model,prompt_version=version,
                            **summarize(bucket["records"],bucket["attempts"],bucket["scored"],bucket["orders"])))
     cash=db.execute("SELECT cash FROM account WHERE id=1").fetchone()[0]
+    from paper_db import reserve_total
+    cash = Decimal(cash) + reserve_total(db)
     return dict(revision=REVISION,overall=summarize(records,attempts,all_scored,remote_orders),groups=groups,
                 opening_study=opening_comparison(studies,records,all_scored,proposals,remote_orders),
                 portfolio=equity_scores(orders,cash),

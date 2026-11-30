@@ -166,6 +166,7 @@ def manual_paper_exit(path, start):
                        (at,sale["payout"],sale["pnl"],market))
             cash = number(db.execute("SELECT cash FROM account WHERE id=1").fetchone()[0])
             db.execute("UPDATE account SET cash=? WHERE id=1",(str(cash+fill["net"]),))
+            paper_db.sweep_profit(db,market)
             db.execute("DELETE FROM position_marks WHERE market_id=?",(market,))
             receipt = paper_audit.append(db,start,"early_sale",sale)
             db.execute("INSERT INTO trace(start,at,source,target,message,payload) VALUES(?,?,?,?,?,?)",
@@ -518,7 +519,8 @@ def snapshot(path, selected=None, *, chart_only=False, archived=False):
             order.update(annotations.get(order["market_id"],{}))
         exposure = sum((number(r["cost"]) for r in ledger if r["settled_at"] is None),number(0))
         realized = sum((number(r["pnl"]) for r in ledger if r["pnl"] is not None),number(0))
-        initial = cash + exposure - realized
+        reserved = paper_db.reserve_total(db)
+        initial = cash + exposure + reserved - realized
         settled = sorted((r for r in ledger if r["settled_at"] is not None),key=lambda r:(r["settled_at"],r["market_id"]))
         cumulative = initial
         for order in settled:
@@ -526,7 +528,7 @@ def snapshot(path, selected=None, *, chart_only=False, archived=False):
             order["capital_realized"] = float(cumulative)
         wins = sum(number(r["pnl"])>0 for r in settled)
         losses = sum(number(r["pnl"])<0 for r in settled)
-        portfolio = dict(initial=float(initial),exposure=float(exposure),realized=float(realized),
+        portfolio = dict(reserved=float(reserved),initial=float(initial),exposure=float(exposure),realized=float(realized),
                          capital_realized=float(initial+realized),wins=wins,losses=losses,
                          draws=len(settled)-wins-losses,pending=len(ledger)-len(settled),
                          win_rate=wins/len(settled) if settled else None,
@@ -540,6 +542,12 @@ def snapshot(path, selected=None, *, chart_only=False, archived=False):
         portfolio["daily_loss_budget"] = float(LIMITS.max_daily_loss_budget)
         fraction = DUAL_FRACTION if isinstance(path,paper_db.MarketDB) else FRACTION
         _,stake = capital_and_stake(db,fraction)
+        if paper_db.uses_reserve(db):
+            from paper_stake import v3_budget
+            try:
+                _,stake = v3_budget(db)
+            except ValueError:
+                stake = number(0)
         portfolio.update(stake_fraction=float(fraction),next_stake=float(stake))
         if isinstance(path,paper_db.MarketDB):
             portfolio["cut_at"] = db.execute("SELECT at FROM portfolio_cut WHERE id=1").fetchone()[0]
@@ -745,7 +753,13 @@ def main():
     args.archives = {key:path for key,path in (
         ("archivo-habitual",legacy),("archivo-exploracion",legacy.with_name(legacy.stem+"_exploracion"+legacy.suffix)))
         if path.is_file()}
-    args.cut = args.db.with_name(args.db.stem+"_corte_dual"+args.db.suffix) if args.doble else None
+    old = args.db.with_name(args.db.stem+"_corte_dual"+args.db.suffix)
+    if args.doble and old.is_file():
+        for asset in (paper_db.BTC,paper_db.ETH):
+            path = old.with_name(old.stem+"_"+asset.symbol.lower()+old.suffix)
+            if path.is_file():
+                args.archives["v2-"+asset.symbol] = paper_db.MarketDB(path,old,asset)
+    args.cut = args.db.with_name(args.db.stem+"_v3"+args.db.suffix) if args.doble else None
     with writer_lock(args.cut or args.db):
         serve(args, config)
 
@@ -846,6 +860,7 @@ def serve(args, config):
             ledger = PaperLedger(args.cut,"100")
             try:
                 paper_db.prepare_cut(ledger.db)
+                ledger.db.execute('CREATE TABLE IF NOT EXISTS profit_reserve(market_id TEXT PRIMARY KEY,amount TEXT NOT NULL)')
             finally:
                 ledger.close()
         try:

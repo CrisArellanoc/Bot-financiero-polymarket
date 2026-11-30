@@ -5,7 +5,7 @@ import time
 
 import live_paper as live
 import paper_audit as audit
-from paper_stake import capital_and_stake, size_for_budget, shared_interval_budget, FRACTION, DUAL_FRACTION
+from paper_stake import v3_budget, capital_and_stake, size_for_budget, shared_interval_budget, FRACTION, DUAL_FRACTION
 from paper_db import BTC
 from autonomy import number
 import opening_memory
@@ -168,7 +168,7 @@ class RemoteAgent(live.Agent):
                 opinion = opening_study.neural_opinion(self.db,start,signals)
                 study["neural"] = opinion
                 if variant == "ampliada" and opinion["side"]:
-                    evidence["mensajes"].append(dict(ref="E8", hecho=f"Segunda opinión experimental MLP: {opinion['side']}. Historial: {opinion['sample']} intervalos."))
+                    evidence["mensajes"].append(dict(ref="E8", hecho=f"Segunda opinión experimental {opinion['model']}: {opinion['side']}. Historial: {opinion['sample']} intervalos."))
                 if variant == "ampliada":
                     evidence["mensajes"].extend((opening_study.describe(signals),opening_study.describe_advice(advice)))
             version_prefix = evidence["prompt_version"]
@@ -236,10 +236,14 @@ class RemoteAgent(live.Agent):
             book,top,_,ts = live.orderbook(view,side)
             # Recalcular después de la consulta: liquidaciones anteriores pueden haber cambiado el capital.
             capital,stake = common_budget or capital_and_stake(self.db)
+            from paper_db import uses_reserve
+            capped = uses_reserve(self.db)
+            if capped:
+                capital,stake = v3_budget(self.db)
             limit = probability-number(live.LIMITS.minimum_net_edge)
             if self.exploration:
                 limit = number(top['best_ask'])  # Únicamente liquidez al mejor precio observado.
-            fill = size_for_budget(raw,book,limit,stake,allow_minimum=True,fraction=self.fraction)
+            fill = size_for_budget(raw,book,limit,stake,allow_minimum=not capped,fraction=self.fraction)
             requested_stake = stake
             stake = number(fill['stake_budget'])
             value_shadow = opening_study.value_filter(

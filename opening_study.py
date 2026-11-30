@@ -82,14 +82,16 @@ def neural_opinion(db, start, signals):
     result = dict(side=None, sample=0)
     if None in current:
         return result
-    rows = db.execute("""SELECT a.payload, f.winner FROM audit_events a JOIN forecasts f USING(start)
+    rows = db.execute("""SELECT a.payload, f.winner, a.start, f.labeled FROM audit_events a JOIN forecasts f USING(start)
         WHERE a.kind='opening_study' AND a.start<? AND a.at<=? AND f.labeled BETWEEN a.start+300 AND ?
         AND f.winner IN ('Up','Down') ORDER BY a.start DESC LIMIT ?""", (start,start,start,CAL_MAX))
-    inputs, labels = [], []
-    for payload,winner in rows:
+    inputs, labels, times, resolved = [], [], [], []
+    for payload,winner,opening,labeled in rows:
         values = json.loads(payload)["signals"]["values"]
         vector = [values.get(key) for key in FEATURES]
         if None not in vector:
+            times.append(opening)
+            resolved.append(labeled)
             inputs.append(vector)
             labels.append(winner=="Up")
     result["sample"] = len(labels)
@@ -97,10 +99,28 @@ def neural_opinion(db, start, signals):
         return result
     from sklearn.neural_network import MLPClassifier
     from sklearn.preprocessing import StandardScaler
-    scaler = StandardScaler().fit(inputs)
-    model = MLPClassifier(hidden_layer_sizes=(10,), random_state=17, max_iter=100)
-    model.fit(scaler.transform(inputs), labels)
-    result["side"] = "Up" if model.predict(scaler.transform([current]))[0] else "Down"
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import make_pipeline
+    from sklearn.metrics import brier_score_loss
+    validation = max(10, len(labels)//5)
+    past = [i for i in range(validation,len(labels)) if resolved[i] <= times[validation-1]]
+    if len({labels[i] for i in past}) < 2:
+        return result
+    candidates = {
+        "logistica": LogisticRegression(),
+        "MLP-10": MLPClassifier(hidden_layer_sizes=(10,), random_state=17, max_iter=100),
+        "MLP-12-6": MLPClassifier(hidden_layer_sizes=(12,6), random_state=17, max_iter=100),
+    }
+    scores = {}
+    for name, estimator in candidates.items():
+        pipeline = make_pipeline(StandardScaler(), estimator)
+        pipeline.fit([inputs[i] for i in past], [labels[i] for i in past])
+        probabilities = pipeline.predict_proba(inputs[:validation])[:,1]
+        scores[name] = float(brier_score_loss(labels[:validation],probabilities, pos_label=True))
+    best = min(scores,key=scores.get)
+    model = make_pipeline(StandardScaler(), candidates[best]).fit(inputs,labels)
+    result.update(model=best, validation=validation, brier=scores,
+                  side="Up" if model.predict([current])[0] else "Down")
     return result
 
 

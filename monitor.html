@@ -2781,6 +2781,7 @@
       }
 
       const archiveNames = {
+        "v2-BTC": "Versión 2 · BTC", "v2-ETH": "Versión 2 · ETH",
         "archivo-habitual": "Archivo Â· BTC habitual",
         "archivo-exploracion": "Archivo Â· BTC exploraciÃ³n",
       }
@@ -2800,7 +2801,7 @@
           ? (archiveNames[s.view_asset] ?? "Archivo BTC") + " Â· Historial anterior al corte Â· Solo lectura"
           : s.portfolio?.cut_at ? "Corte de cartera BTC + ETH Â· " +
             new Date(s.portfolio.cut_at*1000).toLocaleString("es-MX",{dateStyle:"medium",timeStyle:"short"}) +
-            " Â· Saldo inicial " + money(s.portfolio.initial)
+            " Â· Saldo inicial " + money(s.portfolio.initial) + " · Ganancias apartadas " + money(s.portfolio.reserved ?? 0)
             : ""
       }
 

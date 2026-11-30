@@ -24,6 +24,20 @@ def capital_and_stake(db, fraction=FRACTION):
     return capital, (capital * fraction).quantize(CENT, rounding=ROUND_DOWN)
 
 
+def v3_budget(db):
+    import hashlib
+    cash = number(db.execute("SELECT cash FROM account").fetchone()[0])
+    sequence = db.execute("SELECT count(*)+1 FROM orders").fetchone()[0]
+    target = Decimal("1.50")
+    if sequence % 15 == 0:
+        cut = db.execute("SELECT at FROM portfolio_cut WHERE id=1").fetchone()[0]
+        digest = hashlib.sha256(f"{cut}/{sequence}".encode()).digest()
+        target = Decimal(501 + int.from_bytes(digest[:8],"big") % 100) * CENT
+        if cash < target:
+            raise ValueError("Saldo disponible insuficiente para la compra especial")
+    return Decimal(100), min(target,cash.quantize(CENT,rounding=ROUND_DOWN))
+
+
 def shared_interval_budget(db, start):
     """Ambas compras usan el mismo capital antes de ejecutar el primer lado."""
     with db:

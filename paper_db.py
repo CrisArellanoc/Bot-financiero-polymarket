@@ -71,3 +71,27 @@ def prepare_cut(db):
         db.execute("INSERT OR IGNORE INTO portfolio_cut VALUES(1,?)",(time.time(),))
         db.execute("""CREATE TABLE IF NOT EXISTS interval_budget(
             start INTEGER PRIMARY KEY, capital TEXT NOT NULL, stake TEXT NOT NULL)""")
+
+
+def uses_reserve(db):
+    return any(name=="wallet" for _,name,_ in db.execute("PRAGMA database_list")) and bool(
+        db.execute("SELECT 1 FROM wallet.sqlite_master WHERE name='profit_reserve'").fetchone())
+
+
+def reserve_total(db):
+    from decimal import Decimal
+    if not uses_reserve(db):
+        return Decimal(0)
+    return sum((Decimal(amount) for amount, in db.execute("SELECT amount FROM profit_reserve")), Decimal(0))
+
+
+def sweep_profit(db, market):
+    from decimal import Decimal
+    if not uses_reserve(db):
+        return
+    cash = Decimal(db.execute("SELECT cash FROM account").fetchone()[0])
+    exposure = sum(Decimal(cost) for cost, in db.execute("SELECT cost FROM orders WHERE settled_at IS NULL"))
+    excess = min(cash, cash + exposure - 100)
+    if excess > 0:
+        db.execute("INSERT INTO profit_reserve VALUES(?,?)",(market,str(excess)))
+        db.execute("UPDATE account SET cash=? WHERE id=1",(str(cash-excess),))

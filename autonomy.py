@@ -156,6 +156,9 @@ class PaperLedger:
                         if row is None:
                             raise ValueError("Falta el presupuesto común del intervalo")
                         capital, required = map(number,row)
+                        if paper_db.uses_reserve(self.db):
+                            from paper_stake import v3_budget
+                            capital, required = v3_budget(self.db)
                     else:
                         capital = self.cash + exposure
                         required = (capital*fraction).quantize(Decimal('0.01'), rounding='ROUND_DOWN')
@@ -163,7 +166,7 @@ class PaperLedger:
                         verified = size_for_budget(proposal["fee_market"],
                             {"min_order_size": proposal["min_order_size"],
                              "asks": [dict(price=p,size=s) for p,s in proposal["asks"]]},
-                            proposal["max_price"],required,allow_minimum=True,fraction=fraction)
+                            proposal["max_price"],required,allow_minimum=not paper_db.uses_reserve(self.db),fraction=fraction)
                         required = number(verified["total_cost"]) if verified["minimum_adjusted"] else required
                         if number(proposal["shares"]) != number(verified["shares"]) or number(proposal["total_costs_extra"]) != number(verified["fees"]):
                             raise ValueError("El tamaño no coincide con el porcentaje o mínimo verificado")
@@ -209,6 +212,7 @@ class PaperLedger:
             pnl = payout - number(row[2])
             self.db.execute('UPDATE account SET cash=? WHERE id=1', (str(self.cash + payout),))
             self.db.execute('UPDATE orders SET settled_at=?, payout=?, pnl=? WHERE market_id=?', (now, str(payout), str(pnl), market_id))
+            paper_db.sweep_profit(self.db,market_id)
             self.db.commit()
             return {'payout': str(payout), 'net_pnl': str(pnl)}
         except BaseException:
