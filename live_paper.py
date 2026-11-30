@@ -461,6 +461,18 @@ def order_annotations(rows, asset, now):
     return annotations
 
 
+def decision_state(rows, focus, current, now):
+    status = next(iter(rows("SELECT at,state,detail,model FROM brain_status WHERE id=1")),None)
+    if status is None:
+        return None
+    decision = next(iter(rows("""SELECT start,ready,p_up,action,rationale,model,status,detail,requested_at,
+                completed_at,entry_window_seconds FROM brain_decisions WHERE start=?""",(focus,))),None)
+    attempt = next(iter(rows("SELECT status,reason FROM bet_attempts WHERE start=?",(focus,))),None)
+    entry_window = (decision and decision["entry_window_seconds"]) or LIMITS.entry_deadline_seconds
+    return dict(status=status,decision=decision,attempt=attempt,
+                accepting=focus==current and now<=focus+entry_window)
+
+
 def snapshot(path, selected=None, *, chart_only=False, archived=False):
     asset = paper_db.asset_for(path)
     with closing(paper_db.connect(path, timeout=3,read_only=True)) as db:
@@ -474,11 +486,12 @@ def snapshot(path, selected=None, *, chart_only=False, archived=False):
         focus = selected if selected is not None else windows[0] if archived and windows else current
         quotes = rows("SELECT side,ask FROM contract_quotes WHERE start=? AND ts BETWEEN ? AND ?",
                       (focus,time.time()-LIMITS.max_book_age_seconds,time.time())) if focus==current else []
+        brain = decision_state(rows,focus,current,now)
         if chart_only:
             return dict(asset=asset.symbol,focus=focus,current=current,contract_quotes=quotes,
                         btc=price_state(rows,focus,asset),
                         prices=rows("SELECT seen,price FROM chart_prices WHERE start=? ORDER BY seen",(focus,)),
-                        brain=dict(decision=next(iter(rows("SELECT ready,p_up,action FROM brain_decisions WHERE start=?",(focus,))),None)),
+                        brain=brain,
                         laya=next(iter(rows("SELECT ready,p FROM laya_predictions WHERE start=?",(focus,))),None),
                         order_annotations=order_annotations(rows,asset,now))
         forecast = rows("SELECT start,seen,p,version,eligible,decision,winner,labeled FROM forecasts WHERE start=?", (focus,))
@@ -530,18 +543,7 @@ def snapshot(path, selected=None, *, chart_only=False, archived=False):
         portfolio.update(stake_fraction=float(fraction),next_stake=float(stake))
         if isinstance(path,paper_db.MarketDB):
             portfolio["cut_at"] = db.execute("SELECT at FROM portfolio_cut WHERE id=1").fetchone()[0]
-        brain_status = rows("SELECT at,state,detail,model FROM brain_status WHERE id=1")
-        brain = None
-        if brain_status:
-            brain_decision = rows("""SELECT start,ready,p_up,action,rationale,model,status,detail,requested_at,completed_at,
-                entry_window_seconds
-                FROM brain_decisions WHERE start=?""",(focus,))
-            brain_attempt = rows("SELECT status,reason FROM bet_attempts WHERE start=?",(focus,))
-            decision = next(iter(brain_decision),None)
-            entry_window = (decision and decision["entry_window_seconds"]) or LIMITS.entry_deadline_seconds
-            brain = dict(status=brain_status[0],decision=decision,
-                         attempt=next(iter(brain_attempt),None),
-                         accepting=focus==current and time.time()<=focus+entry_window)
+        if brain is not None:
             latest = db.execute("""SELECT kind,payload FROM audit_events
                 WHERE start=? AND kind IN ('opening_study','paper_proposal') ORDER BY id""",(focus,)).fetchall()
             for kind,payload in latest:

@@ -21,6 +21,7 @@ import paper_db
 from autonomy import PaperLedger
 from live_paper import Agent, LIMITS, Panel, snapshot
 from paper_stake import shared_interval_budget
+from remote_models import RemoteModelTimeout
 from remote_paper import RemoteAgent
 
 
@@ -88,12 +89,14 @@ class DualPortfolioTests(unittest.TestCase):
         book = {"min_order_size": "5", "asks": [{"price": ask, "size": "50"}]}
         return book, {"best_bid": float(bid), "best_ask": float(ask)}, 3002, 3001
 
-    def _open_both(self):
+    def _open_both(self, *, timeout_asset=None):
         rendezvous = Barrier(2, timeout=5)
 
         def decide_one(symbol):
             def brain_response(evidence, **_):
                 rendezvous.wait()
+                if symbol == timeout_asset:
+                    raise RemoteModelTimeout("Se agotó el plazo de decisión remota")
                 side = self.market_details[symbol]["side"]
                 return {
                     "action": side,
@@ -292,6 +295,20 @@ class DualPortfolioTests(unittest.TestCase):
         self.assertEqual(eth["evaluation"]["overall"]["trading"]["losses"], 1)
         self.assertTrue(paper_audit.export(self.paths["ETH"], self.start)["receipts_verified"])
 
+    def test_chart_peer_reports_timeout_without_hiding_the_other_decision(self):
+        self._open_both(timeout_asset="ETH")
+        with self._server() as base, patch("live_paper.time.time", return_value=3060):
+            for symbol in self.paths:
+                with self.subTest(selected=symbol), urlopen(f"{base}/api/state?asset={symbol}", timeout=5) as response:
+                    selected = json.load(response)
+                    states = {chart["asset"]: chart["brain"] for chart in (selected, selected["peer"])}
+                    self.assertEqual(states["BTC"]["decision"]["action"], "Up")
+                    self.assertEqual(states["BTC"]["status"]["state"], "ok")
+                    self.assertEqual(states["ETH"]["decision"]["status"], "timeout")
+                    self.assertIsNone(states["ETH"]["decision"]["action"])
+                    self.assertEqual(states["ETH"]["attempt"]["status"], "rejected")
+                    self.assertFalse(states["ETH"]["accepting"])
+
     def test_api_routes_eth_exit_and_keeps_old_ledger_read_only(self):
         self._open_both()
         old = Agent(self.archive)
@@ -337,6 +354,7 @@ class DualPortfolioTests(unittest.TestCase):
             dual = get("/api/state?asset=ETH")
             self.assertEqual((dual["asset"], dual["peer"]["asset"]), ("ETH", "BTC"))
             self.assertEqual((dual["btc"]["target"]["price"], dual["peer"]["btc"]["target"]["price"]), (3000, 60000))
+            self.assertEqual((dual["brain"]["decision"]["action"], dual["peer"]["brain"]["decision"]["action"]), ("Down", "Up"))
             archived = get("/api/state?asset=archivo-exploracion")
             self.assertTrue(archived["archive"])
             self.assertNotIn("peer", archived)

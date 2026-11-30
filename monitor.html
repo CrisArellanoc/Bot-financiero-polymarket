@@ -207,6 +207,22 @@
         flex-wrap: wrap;
         margin-top: 20px;
       }
+      .chart-decision {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        flex-wrap: wrap;
+        margin: 12px 0 0;
+      }
+      .chart-decision small {
+        color: var(--muted);
+      }
+      .chart-decision strong {
+        font-size: 1.15rem;
+        font-weight: 650;
+      }
+      .chart-decision strong[data-direction="up"] { color: #a0e7ce; }
+      .chart-decision strong[data-direction="down"] { color: #f3a7a3; }
       .layout.dual-layout { grid-template-columns: minmax(0,1fr); }
       .dual-layout #assetCharts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
       @media (max-width: 960px) {
@@ -785,6 +801,10 @@
               >Ver este intervalo en Polymarket</a
             >
           </div>
+          <p class="chart-decision">
+            <small>Decisión del modelo</small>
+            <strong id="chartDecision" role="status" aria-atomic="true">—</strong>
+          </p>
           <div class="chart-values">
             <div><small>Comprar participaciones · Polymarket</small><strong id="contractAsks">Up — · Down —</strong></div>
             <div><small>Precio a superar · Polymarket</small><strong id="btcTarget">—</strong></div>
@@ -2138,6 +2158,11 @@
               })
         const asks = new Map((s.contract_quotes ?? []).map(q => [q.side,q.ask]))
         set("marketChartTitle", symbol + " / USD · Mercado de 5 minutos")
+        const signal = s.brain ? remoteDecisionView(s.brain).signal : "Sin pronóstico remoto"
+        const decisionBadge = el("chartDecision")
+        if (decisionBadge.textContent !== signal) decisionBadge.textContent = signal
+        decisionBadge.dataset.direction = signal === "Up" || signal === "Down" ? signal.toLowerCase() : ""
+        decisionBadge.setAttribute("aria-label", "Decisión del modelo para " + symbol + " · " + signal)
         set("contractAsks", ["Up","Down"].map(side => side + " " +
           (asks.get(side)==null ? "—" : (100*asks.get(side)).toFixed(1)+"¢")).join(" · "))
         set("interval", local(s.focus, true))
