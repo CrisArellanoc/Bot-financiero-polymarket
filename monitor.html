@@ -768,7 +768,7 @@
           <div class="chart-values">
             <div><small>Comprar participaciones · Polymarket</small><strong id="contractAsks">Up — · Down —</strong></div>
             <div><small>Precio a superar · Polymarket</small><strong id="btcTarget">—</strong></div>
-            <div><small>BTC actual · Polymarket</small><strong id="btcCurrent">—</strong></div>
+            <div><small id="btcCurrentLabel">BTC spot · Coinbase</small><strong id="btcCurrent">—</strong></div>
             <div>
               <small>Estimación de cierre · archivo histórico</small
               ><strong id="btcPrediction">—</strong>
@@ -782,7 +782,7 @@
           ></svg>
           <div id="btcLegend" class="legend">
             <small><i style="background: #a5afbc"></i>Precio a superar</small>
-            <small><i style="background: #ffa513"></i>Polymarket · TWAP 60 s</small>
+            <small><i style="background: #ffa513"></i><span id="btcLegendSource">Coinbase · BTC/USD spot</span></small>
             <small id="legacyPriceLegend"
               ><i style="background: #d4a3ff"></i>Cierre histórico · MLP Yahoo</small
             >
@@ -881,7 +881,7 @@
               </select></label
             >
           </div>
-          <p class="muted">En exploración, compara probabilidad-v1 y exploracion-v2 con la marca comparacion-v1 y el mismo sufijo de memoria. Revisa aperturas resueltas, acierto, Brier y cobertura. La variante memoria-v1 añade cinco casos anteriores.</p>
+          <p class="muted">En exploración, compara probabilidad-v2 y exploracion-v3 con la marca comparacion-v2 y el mismo sufijo de memoria. Revisa aperturas resueltas, acierto, Brier y cobertura. La variante memoria-v1 añade cinco casos anteriores.</p>
           <p id="evaluationScope" class="muted"></p>
           <div class="metrics">
             <div class="metric">
@@ -1445,6 +1445,13 @@
         }
       }
 
+      function btcSeries(s) {
+        const btc = s.btc ?? {}
+        if (Array.isArray(btc.spot_quotes) && (btc.spot_quotes.length || s.focus === s.current))
+          return { quotes: btc.spot_quotes, feed: btc.spot_feed, spot: true }
+        return { quotes: btc.quotes ?? [], feed: btc.feed, spot: false }
+      }
+
       class FlowMap {
         constructor(svg) {
           this.svg = svg
@@ -1456,7 +1463,8 @@
           this.selection = null
           this.motion = window.matchMedia("(prefers-reduced-motion: reduce)")
           this.definitions = {
-            market: [20, 60, "Polymarket", "Fuente pública"],
+            market: [20, 60, "Polymarket", "Libro y resolución"],
+            coinbase: [20, 158, "Coinbase", "BTC/USD spot"],
             book: [220, 60, "Libro", "Datos de apertura"],
             model: [420, 60, "LLM remoto", "API del profesor"],
             risk: [640, 60, "Riesgo", "Reglas y límites"],
@@ -1470,6 +1478,7 @@
           }
           this.alias = {
             "Polymarket BTC": "market",
+            Coinbase: "coinbase",
             CLOB: "market",
             Gamma: "market",
             Datos: "market",
@@ -1492,6 +1501,7 @@
           }
           this.paths = {
             "market/monitor": "M160 80 C270 -15 940 30 840 250",
+            "coinbase/monitor": "M20 185 L14 185 L14 342 L910 342 L910 285",
             "market/book": "M160 87 C185 87 195 87 220 87",
             "book/model": "M360 87 C385 87 395 87 420 87",
             "book/laya": "M360 87 C395 87 385 187 420 187",
@@ -1775,14 +1785,15 @@
               },
             })
           }
-          const btcQuote = s.btc?.quotes?.at(-1)
+          const btc = btcSeries(s)
+          const btcQuote = btc.quotes.at(-1)
           if (s.focus === s.current && btcQuote)
             this.messages.push({
               key: "btc-" + btcQuote.ts,
               at: btcQuote.seen,
-              source: "Polymarket BTC",
+              source: btc.spot ? "Coinbase" : "Polymarket BTC",
               target: "Monitor",
-              message: "BTC/USD · Chainlink TWAP 60 s recibido",
+              message: btc.spot ? "BTC/USD spot recibido" : "BTC/USD · Chainlink TWAP 60 s recibido",
               payload: { price: btcQuote.price, source: btcQuote.source, timestamp: btcQuote.ts },
             })
           for (const note of s.notes ?? [])
@@ -1801,6 +1812,7 @@
           const states = Object.fromEntries((s.services ?? []).map((item) => [item.service, item]))
           for (const [id, service] of [
             ["market", "polymarket"],
+            ["coinbase", "coinbase"],
             ["laya", "laya"],
             ["supervisor", "supervisor"],
           ]) {
@@ -2029,7 +2041,8 @@
       let btcFeedUnavailable = false
       function chart(s) {
         const btc = s.btc ?? {},
-          lastBtc = btc.quotes?.at(-1),
+          series = btcSeries(s),
+          lastBtc = series.quotes.at(-1),
           priceForecast = s.brain ? null : btc.forecast
         const usd = (v) =>
           v == null
@@ -2042,19 +2055,22 @@
         set("btcTarget", usd(btc.target?.price))
         el("btcTarget").title =
           "btc-updown-5m-" + s.focus + " · " + (btc.target?.source ?? "referencia pendiente")
+        const source = series.spot ? "Coinbase · BTC/USD spot" : "Polymarket · TWAP 60 s"
+        set("btcCurrentLabel", series.spot ? "BTC spot · Coinbase" : "BTC · Polymarket")
+        set("btcLegendSource", source)
         set("btcCurrent", usd(lastBtc?.price))
         set("btcPrediction", usd(priceForecast?.price))
         el("btcPrediction").parentElement.hidden = !!s.brain
         el("legacyPriceLegend").hidden = !!s.brain
-        el("btcChart").setAttribute("aria-label", "BTC en dólares y precio a superar de Polymarket")
+        el("btcChart").setAttribute("aria-label", source + " y precio a superar de Polymarket")
         const staleBtc = lastBtc && s.focus === s.current && Date.now() / 1000 - lastBtc.ts > 10
         set(
           "btcStatus",
           (lastBtc
             ? (staleBtc
                 ? "Cotización sin actualización reciente · "
-                : "Polymarket · TWAP 60 s · ") + local(lastBtc.ts)
-            : "Esperando el flujo BTC de Polymarket.") +
+                : source + " · ") + local(lastBtc.ts)
+            : (s.focus === s.current ? "Esperando cotización BTC/USD." : "Sin cotizaciones archivadas para este intervalo.")) +
             (btc.target
               ? " · " +
                 (btc.target.kind === "confirmed"
@@ -2065,13 +2081,13 @@
         )
         set(
           "btcSource",
-          s.brain
-            ? "BTC actual: Polymarket / Chainlink TWAP 60 s. El LLM emite Up, Down o abstención; su puntuación se muestra en la escala del contrato."
-            : "BTC actual: Polymarket / Chainlink TWAP 60 s. La estimación en dólares pertenece al modelo histórico archivado.",
+          series.spot
+            ? "Coinbase muestra el último precio spot. Polymarket fija la referencia y liquida con Chainlink TWAP de 60 s."
+            : "Serie histórica Chainlink TWAP de 60 s distribuida por Polymarket.",
         )
-        const feedIssue = s.focus === s.current && ["unconfigured", "error"].includes(btc.feed?.state)
-        if (s.focus === s.current && btc.feed && btc.feed.state !== "ok")
-          set("btcStatus", el("btcStatus").textContent + " · " + btc.feed.detail)
+        const feedIssue = s.focus === s.current && ["unconfigured", "error"].includes(series.feed?.state)
+        if (s.focus === s.current && series.feed && series.feed.state !== "ok")
+          set("btcStatus", el("btcStatus").textContent + " · " + series.feed.detail)
         el("btcStatus").classList.toggle("attention", !!staleBtc || feedIssue)
         const btcVisible = !!lastBtc || priceForecast?.price != null
         el("btcChart").style.display = btcVisible ? "block" : "none"
@@ -2081,7 +2097,7 @@
         if (showContracts && !btcFeedUnavailable) el("contractPanel").open = true
         btcFeedUnavailable = showContracts
 
-        btcChart.update(s.brain ? { ...s, btc: { ...btc, forecast: null } } : s)
+        btcChart.update({ ...s, btc: { ...btc, quotes: series.quotes, forecast: priceForecast } })
         const rows = s.prices,
           brain = s.brain?.decision,
           forecast = s.brain
@@ -2152,6 +2168,7 @@
         root.replaceChildren()
         const names = {
           polymarket: "Libro de Polymarket",
+          coinbase: "BTC/USD de Coinbase",
           brain: "Cerebro LLM remoto",
           laya: "Predicción de Laya",
           supervisor: "Verificación del modelo",
@@ -2166,7 +2183,7 @@
         for (const item of s.services ?? []) {
           let label = states[item.state] ?? item.state
           const stale =
-            (item.service === "polymarket" &&
+            (["polymarket", "coinbase"].includes(item.service) &&
               item.state === "ok" &&
               Date.now() / 1000 - item.at > 20) ||
             (item.service === "supervisor" && Date.now() / 1000 - item.at > 100)

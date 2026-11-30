@@ -34,17 +34,17 @@ Conéctate a la red del profesor o a una VPN autorizada. El cliente verifica TLS
 
 ## Decisión y ejecución simulada
 
-1. Se reciben el libro del mercado próximo, el precio a superar oficial y el TWAP de BTC de Polymarket. Al abrir se conservan entradas disponibles antes del corte y la referencia publicada al inicio. Si la referencia aún no llegó se espera dentro del plazo inicial.
-2. Se envían al LLM los indicadores del libro, el TWAP, la referencia, el presupuesto y hasta ocho resultados oficiales previos. Los datos congelados y su hash se guardan antes de llamar a la API.
+1. Se reciben el libro del mercado próximo, el precio a superar oficial y el spot BTC/USD de Coinbase Exchange. Al abrir se conservan entradas disponibles antes del corte y la referencia publicada al inicio. Si la referencia aún no llegó se espera dentro del plazo inicial.
+2. Se envían al LLM los indicadores del libro, el spot de Coinbase, la referencia, el presupuesto y hasta ocho resultados oficiales previos. Los datos congelados y su hash se guardan antes de llamar a la API.
 3. El LLM responde JSON con acción, puntuación Up, justificación breve y referencias de evidencia. La respuesta se valida incluso si el servidor ignora el esquema. No se publica razonamiento interno. Su puntuación es subjetiva y no calibrada; el historial como contexto no cambia sus pesos ni constituye entrenamiento.
 4. Up/Down pasa a controles deterministas: ventana inicial de 15 segundos, estado y reglas del mercado, antigüedad del libro hasta 12 segundos, spread hasta 0.05, liquidez, mínimo de participaciones y margen estimado después de comisiones de 0.03 por participación. Una respuesta tardía, inválida o ausente produce rechazo. Abstenerse es una decisión válida.
 5. Solo una compra simulada por mercado se registra con efectivo reservado. La liquidación espera un resultado oficial final de Gamma. Se registran costo, pago y ganancia o pérdida neta y se incorpora el resultado al contexto de consultas posteriores.
 
-La simulación es experimental. Usar un LLM como cerebro no demuestra ventaja predictiva ni rentabilidad. Las operaciones se registran como simulación. El cliente usa lectura pública para mercados y libros, y autentica la lectura de BTC/USD en PolyBolt.
+La simulación es experimental. Usar un LLM como cerebro no demuestra ventaja predictiva ni rentabilidad. Las operaciones se registran como simulación. El cliente usa lectura pública de Coinbase para BTC/USD y de Polymarket para mercados, libros y resolución.
 
 ### Lectura de las señales Up y Down
 
-La evidencia de apertura presenta el precio medio del contrato Up y su complemento implícito Down, el impulso del contrato y la variación del TWAP de BTC a 15 y 60 segundos. Cada variación lleva signo. Si falta la muestra necesaria, figura como ausente. La coincidencia entre el TWAP de apertura y el precio a superar es neutral para el pronóstico de cierre. El historial enviado al modelo contiene los desenlaces oficiales disponibles en ese momento. Una nueva versión del prompt identifica este cambio en la auditoría.
+La evidencia de apertura presenta el precio medio del contrato Up y su complemento implícito Down, el impulso del contrato y la variación del spot de Coinbase a 15 y 60 segundos. Cada variación lleva signo. Si falta la muestra necesaria, figura como ausente. La diferencia entre el spot de Coinbase y el precio a superar es orientativa, pues las dos fuentes pueden divergir. El historial enviado al modelo contiene los desenlaces oficiales disponibles en ese momento. Una nueva versión del prompt identifica este cambio en la auditoría.
 
 En **Evaluación prospectiva del LLM**, elige la versión de apertura y consulta **Señales, compras y resultados por lado**. Puedes comparar cuántas señales emitió, cuántas compras se ejecutaron, qué lado ganó y el resultado financiero por lado. El acierto balanceado pondera Up y Down por igual cuando ambas clases tienen observaciones. La evaluación prospectiva y el resultado neto permiten valorar la nueva política a medida que se resuelven intervalos.
 
@@ -62,7 +62,7 @@ La fórmula de comisiones se verifica con los parámetros publicados de cada mer
 
 ## Panel, neuronas y pestaña lateral
 
-La gráfica BTC en USD usa el TWAP de Chainlink de 60 segundos distribuido por Polymarket y su precio a superar. La puntuación Up del LLM y la de Laya se dibujan en una escala porcentual del contrato, separada de los dólares. La antigua regresión local no se dibuja como predicción activa en este modo.
+La gráfica BTC en USD usa el ticker spot de Coinbase Exchange. El precio a superar corresponde al contrato en Polymarket, que se liquida con el TWAP de Chainlink. La puntuación Up del LLM y la de Laya se dibujan en una escala porcentual del contrato, separada de los dólares. La antigua regresión local no se dibuja como predicción activa en este modo.
 
 La red muestra Polymarket, libro, LLM remoto, riesgo, cartera, resultado oficial y evaluación. Cada neurona representa un módulo con soma, núcleo, dendritas y axón. Los impulsos corresponden a mensajes registrados; no son activaciones internas de la red del proveedor. Selecciona nodos o mensajes para consultar datos y decisiones. La reproducción histórica está identificada y respeta movimiento reducido.
 
@@ -84,20 +84,13 @@ Gamma y CLOB se consultan para mercados, libros y resultados. El precio a supera
 
 Se corrigió el uso anterior de `openPrice` del endpoint web `crypto-price`: la comprobación directa mostró que puede diferir del `priceToBeat` de Gamma. Los valores antiguos de esa fuente no se muestran como referencias válidas. `btc_target_revisions` conserva los cambios de referencia y su fuente; la evidencia enviada al LLM permanece congelada. Si la referencia cambia durante la consulta, se rechaza el intento. La interfaz enlaza el mismo intervalo en Polymarket para verificar que se compara el mercado correcto. Los intervalos antiguos sin referencia corregida quedan pendientes, sin inventar historial.
 
-### BTC/USD en PolyBolt
+### BTC/USD spot de Coinbase Exchange
 
-Polymarket trasladó los precios en vivo del canal RTDS al [WebSocket autenticado PolyBolt](https://docs.polymarket.com/api-reference/live-data/overview). El bot solicita BTC/USD al canal `price.crypto.twap` con proveedor Chainlink y ventana de 60 segundos. Para conectar el flujo, añade estas cuatro variables al `.env` privado y reinicia el proceso.
+El flujo público en `wss://ws-feed.exchange.coinbase.com` usa los canales `ticker` y `heartbeat` para `BTC-USD`. El bot valida el par y la frescura, reconecta ante interrupciones y conserva en SQLite la primera cotización válida por segundo con su hora de negociación y de recepción. La serie spot conserva hasta 24 horas cuando llegan datos nuevos. Se etiqueta como Coinbase en la gráfica, la auditoría y el flujo de comunicación. [Documentación de Coinbase](https://docs.cdp.coinbase.com/exchange/websocket-feed/channels#ticker-channel)
 
-| Variable | Valor |
-| --- | --- |
-| `POLYMARKET_CLOB_API_KEY` | API key de CLOB de Polymarket |
-| `POLYMARKET_CLOB_API_SECRET` | Secret de esas credenciales |
-| `POLYMARKET_CLOB_API_PASSPHRASE` | Passphrase de esas credenciales |
-| `CHAINLINK_API_KEY` | Campo **Username** de las credenciales de Chainlink Data Streams |
+En el pronóstico y la reevaluación se usa el spot de Coinbase como señal. Las nuevas versiones de consulta identifican el cambio de fuente. El precio a superar y la resolución se leen de Polymarket. Una compra requiere spot reciente de Coinbase y una referencia válida de Polymarket dentro de su ventana de entrada. Si Gamma todavía no la publica, se espera o se registra el rechazo.
 
-El cliente envía estas credenciales al host de PolyBolt mediante TLS con destino fijo. El servidor autentica primero la conexión y luego recibe la suscripción. El bot valida símbolo, proveedor, ventana y frescura. En PolyBolt el campo `full_accuracy_value` ya es un decimal en USD. Se conservan las cotizaciones RTDS legítimas del historial existente.
-
-Gamma y el libro público siguen disponibles sin credenciales. Si falta acceso al flujo BTC, el panel indica la causa y muestra la gráfica pública del contrato Up cuando hay datos. Para abrir una posición el agente exige un TWAP reciente y una referencia válida. Los datos de Yahoo y sus modelos son investigaciones anteriores.
+La conexión de lectura [PolyBolt](https://docs.polymarket.com/api-reference/live-data/overview) es opcional. Cuando se configura, el Chainlink TWAP exacto puede aportar una referencia provisional del contrato. Sus credenciales son `POLYMARKET_CLOB_API_KEY`, `POLYMARKET_CLOB_API_SECRET`, `POLYMARKET_CLOB_API_PASSPHRASE` y `CHAINLINK_API_KEY` (Username de Chainlink Data Streams). Las cotizaciones TWAP históricas se conservan por separado.
 
 ## Investigación anterior
 
@@ -148,8 +141,8 @@ En Evaluación prospectiva del LLM, compara las versiones del mismo modo y model
 
 ### Prueba prospectiva del formato de respuesta del profesor
 
-El modo `--exploracion` distribuye cada bloque de cuatro mercados consecutivos entre dos formatos, dos aperturas por formato. Se fija el orden por el timestamp antes del desenlace. En `exploracion-v2` Qwen devuelve el lado y su probabilidad. En `probabilidad-v1` se le solicita primero la probabilidad de Up. Una probabilidad menor que 0.50 corresponde a Down y el empate sigue la convención Up de exploración. Ambos formatos usan una consulta, las mismas fuentes públicas y los mismos controles. Las parejas cruzan el ensayo de memoria existente. Los intervalos con fallos o desconexiones pueden dejar grupos de distinto tamaño.
+El modo `--exploracion` distribuye cada bloque de cuatro mercados consecutivos entre dos formatos, dos aperturas por formato. Se fija el orden por el timestamp antes del desenlace. En `exploracion-v3` Qwen devuelve el lado y su probabilidad. En `probabilidad-v2` se le solicita primero la probabilidad de Up. Una probabilidad menor que 0.50 corresponde a Down y el empate sigue la convención Up de exploración. Ambos formatos usan una consulta, las mismas fuentes públicas y los mismos controles. Las parejas cruzan el ensayo de memoria existente. Los intervalos con fallos o desconexiones pueden dejar grupos de distinto tamaño.
 
-Para comparar aperturas posteriores a esta actualización, selecciona versiones con `/comparacion-v1` en el panel y el mismo sufijo de memoria. Comprueba acierto, distribución de lados, Brier, muestras, rechazos, latencia y resultado neto. El panel incluye dos referencias direccionales sobre esas mismas señales, siempre Up y siempre Down, y una referencia de probabilidad constante del 50 %. Una abstención válida también puede recibir su resultado oficial y alimentar el historial. Su ausencia de pronóstico numérico la excluye del cálculo de Brier.
+Para comparar aperturas posteriores a esta actualización, selecciona versiones con `/comparacion-v2` en el panel y el mismo sufijo de memoria. Comprueba acierto, distribución de lados, Brier, muestras, rechazos, latencia y resultado neto. El panel incluye dos referencias direccionales sobre esas mismas señales, siempre Up y siempre Down, y una referencia de probabilidad constante del 50 %. Una abstención válida también puede recibir su resultado oficial y alimentar el historial. Su ausencia de pronóstico numérico la excluye del cálculo de Brier.
 
-En una reproducción histórica con el chat del profesor, 18 de las 20 aperturas seleccionadas tenían cobertura para las tres alternativas. La consulta de lado y probabilidad acertó 8/18 (Brier 0.2789); añadir 5 minutos de TWAP acertó 7/18 (0.2772); pedir primero la probabilidad acertó 8/18 (0.2629). La referencia de probabilidad constante obtuvo 0.2500. El ensayo prospectivo prueba el último formato por su puntuación probabilística. La mejora de aciertos y la rentabilidad están por demostrar. Los precios y datos de contexto se reconstruyeron según su disponibilidad histórica; las respuestas del servidor se obtuvieron después. Estos casos se solapan con análisis previos.
+En una reproducción histórica anterior al cambio de fuente a Coinbase, 18 de las 20 aperturas seleccionadas tenían cobertura para las tres alternativas. La consulta de lado y probabilidad acertó 8/18 (Brier 0.2789); añadir 5 minutos de TWAP acertó 7/18 (0.2772); pedir primero la probabilidad acertó 8/18 (0.2629). La referencia de probabilidad constante obtuvo 0.2500. El ensayo prospectivo prueba el último formato por su puntuación probabilística. La mejora de aciertos y la rentabilidad están por demostrar. Los precios y datos de contexto se reconstruyeron según su disponibilidad histórica; las respuestas del servidor se obtuvieron después. Estos casos se solapan con análisis previos.

@@ -10,11 +10,12 @@ from autonomy import number
 import opening_memory
 import service_status
 import btc_reference
+import coinbase_feed
 from remote_brain import PROMPT_VERSION, exploration_version, PROBABILITY_VERSION
 
 
-def twap_changes(history, timestamp, price):
-    """Cambios del TWAP en puntos básicos, anclados a la última muestra de apertura."""
+def spot_changes(history, timestamp, price):
+    """Cambios del spot de Coinbase en puntos básicos, anclados a la última muestra de apertura."""
     history = sorted(history,reverse=True)
     changes = {}
     for seconds in (15,60):
@@ -24,10 +25,10 @@ def twap_changes(history, timestamp, price):
     return changes
 
 
-def opening_twap_changes(db, timestamp, price, as_of):
-    history = db.execute("""SELECT ts,price FROM btc_twap_quotes
-        WHERE ts BETWEEN ? AND ? AND seen<=?""",(timestamp-63,timestamp,as_of))
-    return twap_changes(history,timestamp,price)
+def opening_spot_changes(db, timestamp, price, as_of):
+    history = db.execute("""SELECT ts,price FROM btc_spot_quotes
+        WHERE second BETWEEN ? AND ? AND ts<=? AND seen<=?""",(int(timestamp)-63,int(timestamp),timestamp,as_of))
+    return spot_changes(history,timestamp,price)
 
 
 def opening_messages(start,x,target_price,quote_ts,quote_price,changes):
@@ -41,9 +42,9 @@ def opening_messages(start,x,target_price,quote_ts,quote_price,changes):
     book = (f"Antes de abrir, mid Up {mid_up:.3f}; complemento implícito Down {1-mid_up:.3f}. "
             f"Lado favorecido por precio: {favored}. Spread Up {spread:.3f}; cambio del mid Up "
             f"{momentum:+.3f}; desequilibrio de tamaño (bid-ask)/(bid+ask) del contrato Up {imbalance:+.3f}.")
-    reference = (f"TWAP BTC de apertura {quote_price} USD frente al objetivo {target_price} USD. "
-                 f"Diferencia observada {quote_price-target_price:+.4f} USD, muestra de hace {start-quote_ts:.1f} s.")
-    trend = f"Variaciones del TWAP BTC/USD hasta la última muestra de apertura: {change_text}. 1 pb equivale a 0.01 %."
+    reference = (f"Coinbase BTC/USD spot a la apertura: {quote_price} USD. Referencia del contrato en Polymarket: {target_price} USD. "
+                 f"Diferencia orientativa entre fuentes {quote_price-target_price:+.4f} USD, muestra de hace {start-quote_ts:.1f} s.")
+    trend = f"Variaciones del spot BTC/USD de Coinbase hasta la última muestra de apertura: {change_text}. 1 pb equivale a 0.01 %."
     return dict(ref="E0",hecho=book),dict(ref="E1",hecho=reference),dict(ref="E4",hecho=trend)
 
 
@@ -113,24 +114,27 @@ class RemoteAgent(live.Agent):
             ticks = self.db.execute("SELECT seen,ts,bid,ask,bid_size,ask_size FROM ticks WHERE start=?",(start,)).fetchall()
             x,available = live.ml.features(ticks,start)  # Indicadores deterministas; ninguna red local.
             target = self.db.execute("SELECT seen,price,source FROM btc_targets WHERE start=? AND seen<=? AND source IN (?,?,?)",(start,now,*btc_reference.TARGET_SOURCES)).fetchone()
-            quote = self.db.execute("""SELECT ts,seen,price FROM btc_twap_quotes
-                WHERE ts<=? AND seen<=? ORDER BY ts DESC LIMIT 1""",(start,now)).fetchone()
-            if target is None or quote is None or start-quote[0] > 10:
-                raise ValueError("Falta referencia oficial o TWAP reciente de Polymarket a la apertura")
+            if target is None:
+                raise ValueError("Polymarket aún no entregó una referencia válida para la apertura")
+            quote = self.db.execute("""SELECT ts,seen,price FROM btc_spot_quotes
+                WHERE second BETWEEN ? AND ? AND ts<=? AND seen<=? ORDER BY second DESC LIMIT 1""",
+                (start-coinbase_feed.MAX_AGE,start,start,now)).fetchone()
+            if quote is None or start-quote[0] > coinbase_feed.MAX_AGE:
+                raise ValueError("Falta una cotización reciente de Coinbase para la apertura")
             history = [dict(start=t,winner=w) for t,w in self.db.execute("""
                 SELECT start,winner FROM forecasts WHERE start+300<=labeled AND labeled<=?
                 AND winner IN ('Up','Down') ORDER BY start DESC LIMIT 8""",(start,))]
-            changes = opening_twap_changes(self.db,quote[0],quote[2],now)
+            changes = opening_spot_changes(self.db,quote[0],quote[2],now)
             book_msg,reference_msg,trend_msg = opening_messages(start,x,target[1],quote[0],quote[2],changes)
             version = exploration_version(start) if self.exploration else PROMPT_VERSION
             evidence = dict(mercado=live.slug(start),start=start,end=start+300,as_of=now,modo="exploracion_paper" if self.exploration else "paper",prompt_version=version,
                             opening_features=dict(zip(live.ml.FEATURES,x)),inputs_available_at=available,
                             price_to_beat=dict(price=target[1],received=target[0],source=target[2],reference_ts=start,
                                                gamma_confirmed=target[2]==btc_reference.GAMMA_SOURCE),
-                            btc_twap=dict(timestamp=quote[0],received=quote[1],price=quote[2]),
+                            btc_spot=dict(timestamp=quote[0],received=quote[1],price=quote[2],source=coinbase_feed.SOURCE),
                             cartera=dict(capital=str(capital),stake=str(stake),stake_fraction="0.03"),
                             resultados_oficiales_previos=history,
-                            twap_change_bps=changes,
+                            spot_change_bps=changes,
                             mensajes=[book_msg,reference_msg,
                                       dict(ref="E2",hecho=f"Capital contable {capital} USD; presupuesto incluido costos {stake} USD."),
                                       dict(ref="E3",hecho=f"Historial disponible: {len(history)} resultados oficiales previos."),
@@ -138,7 +142,7 @@ class RemoteAgent(live.Agent):
             if version == PROBABILITY_VERSION:
                 evidence["forecast_method"] = "probability_first"
             if self.exploration:
-                evidence["prompt_version"] += "/comparacion-v1"
+                evidence["prompt_version"] += "/comparacion-v2"
             version = opening_memory.add_context(self.db,start,x,evidence)
             hashed = audit.digest(evidence)
             requested_at=time.time()
@@ -257,12 +261,15 @@ class RemoteAgent(live.Agent):
         indicative = sale_quote(raw,book,shares)
         target = self.db.execute("SELECT price FROM btc_targets WHERE start=? AND source IN (?,?,?)",
             (start,*btc_reference.TARGET_SOURCES)).fetchone()
-        ticks = self.db.execute("SELECT ts,price FROM btc_twap_quotes WHERE ts BETWEEN ? AND ? ORDER BY ts DESC LIMIT 60",
-            (start,time.time())).fetchall()
-        if not target or not ticks or time.time()-ticks[0][0]>10:
-            raise ValueError("Revisión pendiente de referencia y TWAP recientes")
-        evidence = dict(mercado=live.slug(start),modo="revision_paper",start=start,end=start+300,as_of=time.time(),
-            mensajes=[dict(ref="E0",hecho=f"Objetivo BTC {target[0]}; observaciones TWAP (segundo, USD) en orden temporal: {ticks[::-1]}"),
+        now = time.time()
+        ticks = self.db.execute("""SELECT ts,price FROM btc_spot_quotes
+            WHERE second BETWEEN ? AND ? AND ts<=? AND seen<=? ORDER BY second DESC""",
+            (max(start,int(now)-59),int(now),now,now)).fetchall()
+        if not target or not ticks or now-ticks[0][0]>coinbase_feed.MAX_AGE:
+            raise ValueError("Revisión pendiente de referencia de Polymarket y cotizaciones recientes de Coinbase")
+        evidence = dict(mercado=live.slug(start),modo="revision_paper",start=start,end=start+300,as_of=now,
+            btc_spot_source=coinbase_feed.SOURCE,
+            mensajes=[dict(ref="E0",hecho=f"Objetivo oficial de Polymarket {target[0]} USD; spot BTC/USD de Coinbase (segundo, USD) en orden temporal: {ticks[::-1]}"),
                       dict(ref="E1",hecho=f"Posición {side}, {shares} participaciones, costo {cost} USD, venta neta estimada {indicative} USD.")])
         answer = self.brain.decide(evidence,timeout=min(10,max(.1,start+300-time.time())))
         with self.db:

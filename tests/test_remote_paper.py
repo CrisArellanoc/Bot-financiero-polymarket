@@ -1,7 +1,7 @@
 import json,tempfile,unittest
 from pathlib import Path
 from unittest.mock import Mock,patch
-from remote_paper import RemoteAgent, opening_messages, opening_twap_changes
+from remote_paper import RemoteAgent, opening_messages, opening_spot_changes
 from live_paper import snapshot
 import paper_audit as audit
 import btc_reference as btc
@@ -15,7 +15,7 @@ class RemotePaperTests(unittest.TestCase):
   with self.db:
    self.db.executemany('INSERT INTO ticks VALUES(?,?,?,?,?,?,?)',[(3000,t,t-1,.48,.50,3,2) for t in (2980,2996)])
    self.db.execute("INSERT INTO btc_targets VALUES(3000,3001,60000,?)",(btc.GAMMA_SOURCE,))
-   self.db.execute("INSERT INTO btc_twap_quotes VALUES(2999,3000,60001,'Polymarket','60001')")
+   self.db.execute("INSERT INTO btc_spot_quotes VALUES(2999,2999,3000,60001)")
   self.book=dict(min_order_size='5',asks=[dict(price='.50',size='50')]);self.raw=dict(orderMinSize=5,feesEnabled=False)
   self.view=dict(active=True,closed=False,accepting_orders=True)
  def decide(self):
@@ -40,16 +40,16 @@ class RemotePaperTests(unittest.TestCase):
  def test_opening_evidence_respects_direction_time_and_missing_history(self):
   for price in (59900,60100):
    with self.db:
-    self.db.execute("DELETE FROM btc_twap_quotes")
-    self.db.executemany("INSERT INTO btc_twap_quotes VALUES(?,?,?,'Polymarket','test')",
-                        [(2920,2920,61000),(2984,2984,60000),(2985,3003,62000),(3000,3000,price)])
-   changes=opening_twap_changes(self.db,3000,price,3001)
+    self.db.execute("DELETE FROM btc_spot_quotes")
+    self.db.executemany("INSERT INTO btc_spot_quotes VALUES(?,?,?,?)",
+                        [(2920,2920,2920,61000),(2984,2984,2984,60000),(2985,2985,3003,62000),(3000,3000,3000,price)])
+   changes=opening_spot_changes(self.db,3000,price,3001)
    self.assertEqual(changes[15],round((price/60000-1)*10000,3))
    self.assertIsNone(changes[60])
   for mid,side in ((.635,"Up"),(.365,"Down"),(.5,"empate")):
    book,reference,trend=opening_messages(3000,[mid,.02,0,.0,0],60000,3000,60000,changes)
    self.assertIn(f"por precio: {side}.",book["hecho"])
-   self.assertIn("observada +0.0000 USD",reference["hecho"])
+   self.assertIn("entre fuentes +0.0000 USD",reference["hecho"])
    self.assertIn("60 s: sin muestra",trend["hecho"])
  def test_abstention_and_unreachable_api_never_place_order(self):
   for reply in ('abstain','error'):
@@ -73,7 +73,7 @@ class RemotePaperTests(unittest.TestCase):
  def test_early_sale_once_and_official_resolution(self):
   self.decide()
   self.brain.decide.return_value=dict(action="Down",p_up=.2,reason="Cambio de tendencia",refs=["E0"])
-  with self.db:self.db.execute("INSERT INTO btc_twap_quotes VALUES(3059,3060,59990,'Polymarket','59990')")
+  with self.db:self.db.execute("INSERT INTO btc_spot_quotes VALUES(3059,3059,3060,59990)")
   with patch('live_paper.time.time',return_value=3060),patch('live_paper.market_for',return_value=({},self.view,self.raw)),patch('live_paper.orderbook',return_value=(dict(self.book,bids=[dict(price=".45",size="20")]),{},3060,3060)):
    for _ in range(2):self.agent.review_position(3000,"Up","6","3.00000000")
   self.assertAlmostEqual(float(self.agent.ledger.cash),99.70)
@@ -184,5 +184,7 @@ class RemotePaperTests(unittest.TestCase):
   self.assertEqual(self.agent.ledger.cash,100)
   record=audit.export(self.path,3000)['decisions'][0]
   self.assertEqual(record['evidence']['price_to_beat']['price'],60000)
-  self.assertTrue(record['prompt_version'].startswith('llm-paper-v3:'))
+  self.assertIn('Coinbase',record['evidence']['btc_spot']['source'])
+  self.assertEqual(record['evidence']['btc_spot']['price'],60001)
+  self.assertTrue(record['prompt_version'].startswith('llm-paper-v4:'))
   self.assertEqual(record['completed_at']-record['requested_at'],0)

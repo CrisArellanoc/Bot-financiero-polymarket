@@ -1,0 +1,86 @@
+"""Captura pública del último precio negociado en Coinbase Exchange."""
+from contextlib import closing
+from datetime import datetime
+import json
+import math
+import sqlite3
+import time
+
+import service_status
+
+STREAM = "wss://ws-feed.exchange.coinbase.com"
+PRODUCT = "BTC-USD"
+SOURCE = "Coinbase Exchange · BTC/USD spot"
+MAX_AGE = 10
+
+
+def tables(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS btc_spot_quotes(
+        second INTEGER PRIMARY KEY, ts REAL NOT NULL, seen REAL NOT NULL, price REAL NOT NULL)""")
+    service_status.record(db, "coinbase", "waiting", "Esperando el ticker BTC/USD")
+
+
+def ticker_point(message, observed):
+    if (not isinstance(message,dict) or message.get("type") != "ticker"
+            or message.get("product_id") != PRODUCT):
+        return None
+    try:
+        timestamp = datetime.fromisoformat(message["time"])
+        if timestamp.tzinfo is None or isinstance(message["price"],bool):
+            return None
+        ts, price = timestamp.timestamp(), float(message["price"])
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return None
+    if math.isfinite(price) and price > 0 and observed-MAX_AGE <= ts <= observed+2:
+        return int(ts), ts, observed, price
+    return None
+
+
+def stream(path, stop):
+    with closing(sqlite3.connect(path,timeout=10)) as db:
+        try:
+            import websocket
+        except ImportError:
+            service_status.record(db,"coinbase","error","Falta websocket-client.")
+            return
+        last_second = db.execute("SELECT max(second) FROM btc_spot_quotes").fetchone()[0] or 0
+        retry, last_prune = 1, 0
+        while not stop.is_set():
+            service_status.record(db,"coinbase","waiting","Conectando con Coinbase Exchange")
+            try:
+                with closing(websocket.create_connection(STREAM,timeout=8,suppress_origin=True,redirect_limit=0)) as ws:
+                    ws.send(json.dumps({"type":"subscribe","product_ids":[PRODUCT],
+                                        "channels":["ticker","heartbeat"]}))
+                    ws.settimeout(1)
+                    last_price = time.monotonic()
+                    while not stop.is_set():
+                        if time.monotonic()-last_price > 20:
+                            raise ValueError("Ticker sin cotizaciones recientes")
+                        try:
+                            raw = ws.recv()
+                        except websocket.WebSocketTimeoutException:
+                            continue
+                        if not ws.connected or not isinstance(raw,str) or not raw or len(raw)>262144:
+                            raise ValueError("Conexión o trama inválida")
+                        message = json.loads(raw)
+                        if isinstance(message,dict) and message.get("type") == "error":
+                            raise ValueError("Coinbase rechazó la suscripción")
+                        now = time.time()
+                        point = ticker_point(message,now)
+                        if not point or point[0] <= last_second:
+                            continue
+                        # Conserva la primera operación válida de cada segundo con su hora real.
+                        with db:
+                            db.execute("INSERT OR IGNORE INTO btc_spot_quotes VALUES(?,?,?,?)",point)
+                            if now-last_prune >= 60:
+                                db.execute("DELETE FROM btc_spot_quotes WHERE second<?",(int(now)-86400,))
+                                last_prune = now
+                        last_second = point[0]
+                        last_price, retry = time.monotonic(), 1
+                        service_status.record(db,"coinbase","ok",SOURCE,True)
+            except (OSError, ValueError, TypeError, sqlite3.Error, websocket.WebSocketException):
+                service_status.record(db,"coinbase","error","Ticker de Coinbase interrumpido. Reconectando.")
+            if stop.is_set() or stop.wait(retry):
+                break
+            retry = min(30,retry*2)
+        service_status.record(db,"coinbase","stopped","Ticker de Coinbase detenido")

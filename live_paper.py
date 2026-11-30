@@ -20,6 +20,7 @@ import laya_shadow
 import service_status
 import yahoo_predictor
 import btc_reference
+import coinbase_feed
 import paper_audit
 import evaluation
 from remote_models import RemoteLaya, RemoteSupervisor, RemoteModelError
@@ -207,6 +208,7 @@ class Agent:
         """)
         local_observer.tables(self.db)
         service_status.initialize(self.db)
+        coinbase_feed.tables(self.db)
         yahoo_predictor.tables(self.db)
         paper_audit.tables(self.db)
         btc_reference.feed_status(self.db,"waiting","Esperando el TWAP de Polymarket")
@@ -441,6 +443,9 @@ def snapshot(path, selected=None):
                     FROM btc_targets t LEFT JOIN btc_target_meta m USING(start)
                     WHERE t.start=? AND t.source IN (?,?,?)""",(focus,*btc_reference.TARGET_SOURCES))),None),
                    quotes=rows("SELECT ts,seen,price,source FROM btc_twap_quotes WHERE ts>=? AND ts<? ORDER BY ts",(focus,focus+300)),
+                   spot_quotes=rows("""SELECT ts,seen,price,? AS source FROM btc_spot_quotes
+                       WHERE second>=? AND second<? ORDER BY second""",(coinbase_feed.SOURCE,focus,focus+300)),
+                   spot_feed=next(iter(rows("SELECT state,at,last_ok,detail FROM service_status WHERE service='coinbase'")),None),
                    feed=next(iter(rows("SELECT state,at,last_ok,detail FROM btc_feed_status WHERE id=1")),None),
                    forecast=next(iter(rows("SELECT ready,price,anchor,model,detail FROM yahoo_price_predictions WHERE start=?",(focus,))),None),
                    status=next(iter(rows("SELECT at,detail FROM btc_target_status WHERE id=1")),None))
@@ -602,8 +607,11 @@ def serve(args, config):
             service_status.record(agent.db, "supervisor", "unconfigured", str(exc))
     Thread(target=chart_feed, args=(args.db,stop), daemon=True).start()
     Thread(target=btc_reference.collect,args=(args.db,stop),daemon=True).start()
-    btc_thread = Thread(target=btc_reference.stream,args=(args.db,stop,config),daemon=True)
-    btc_thread.start()
+    btc_threads = [Thread(target=coinbase_feed.stream,args=(args.db,stop),daemon=True)]
+    if any(config.get(key) for key in btc_reference.CREDENTIALS):
+        btc_threads.append(Thread(target=btc_reference.stream,args=(args.db,stop,config),daemon=True))
+    for worker in btc_threads:
+        worker.start()
     try:
         predictor = RemoteLaya.from_env(config)
         Thread(target=laya_shadow.run, args=(args.db,"models/laya-en",stop,predictor), daemon=True).start()
@@ -632,7 +640,8 @@ def serve(args, config):
         pass
     finally:
         stop.set()
-        btc_thread.join(timeout=12)
+        for worker in btc_threads:
+            worker.join(timeout=12)
         server.shutdown()
         server.server_close()
         agent.ledger.close()
