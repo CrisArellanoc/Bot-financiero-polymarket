@@ -165,6 +165,10 @@ class RemoteAgent(live.Agent):
                 advice = opening_study.prior_advice(self.db,start,x[0],x[1],live.LIMITS.minimum_net_edge,self.asset.prefix)
                 study = dict(experiment=opening_study.EXPERIMENT,arm=variant,signals=signals,book_prior=advice,
                              format=version)
+                opinion = opening_study.neural_opinion(self.db,start,signals)
+                study["neural"] = opinion
+                if variant == "ampliada" and opinion["side"]:
+                    evidence["mensajes"].append(dict(ref="E8", hecho=f"Segunda opinión experimental MLP: {opinion['side']}. Historial: {opinion['sample']} intervalos."))
                 if variant == "ampliada":
                     evidence["mensajes"].extend((opening_study.describe(signals),opening_study.describe_advice(advice)))
             version_prefix = evidence["prompt_version"]

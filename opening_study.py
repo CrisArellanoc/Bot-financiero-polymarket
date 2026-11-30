@@ -1,10 +1,11 @@
 """Señales causales y filtro de valor para el experimento de apertura."""
 import hashlib
+import json
 from decimal import Decimal
 
 from autonomy import number
 
-EXPERIMENT = "coinbase-multihorizonte-v1"
+EXPERIMENT = "coinbase-multihorizonte-v2"
 SIGNALS = ("return_2m_bps", "return_5m_bps", "range_5m_bps", "relative_volume_1m")
 CAL_MIN = 20
 CAL_MAX = 576
@@ -37,7 +38,7 @@ def indicators(db, start, quote):
             result["returns_observed"][key] = dict(timestamp=ts,received=seen)
     bars = db.execute("""SELECT minute,known_at,high,low,volume_btc FROM btc_trade_minutes
         WHERE minute BETWEEN ? AND ? AND known_at<=? ORDER BY minute DESC""",
-        (start-420,start-60,start)).fetchall()
+        (start-1260,start-60,start)).fetchall()
     if not bars or bars[0][0] < start-120:
         return result
     newest = bars[0][0]
@@ -54,7 +55,52 @@ def indicators(db, start, quote):
         previous = sum(bar[4] for bar in continuous[1:6])/5
         if previous > 0:
             values["relative_volume_1m"] = round(continuous[0][4]/previous,3)
+    if len(continuous) >= 20:
+        high = max(bar[2] for bar in continuous[:20])
+        low = min(bar[3] for bar in continuous[:20])
+        if high > low:
+            values["range_position_20m"] = round((price-low)/(high-low), 4)
+    closes = []
+    for minute in range(start-600, start+1, 60):
+        row = db.execute("""SELECT price FROM btc_spot_quotes WHERE second BETWEEN ? AND ?
+            AND ts<=? AND seen<=? ORDER BY second DESC LIMIT 1""",
+            (minute-5, minute, minute, start)).fetchone()
+        if row is None:
+            break
+        closes.append(row[0])
+    if len(closes) == 11:
+        values["rising_fraction_10m"] = sum(b>a for a,b in zip(closes, closes[1:])) / 10
     result.update(bars_through=newest+60,bars_known_at=max(bar[1] for bar in continuous[:6]))
+    return result
+
+
+FEATURES = (*SIGNALS, "range_position_20m", "rising_fraction_10m")
+
+
+def neural_opinion(db, start, signals):
+    current = [signals["values"].get(key) for key in FEATURES]
+    result = dict(side=None, sample=0)
+    if None in current:
+        return result
+    rows = db.execute("""SELECT a.payload, f.winner FROM audit_events a JOIN forecasts f USING(start)
+        WHERE a.kind='opening_study' AND a.start<? AND a.at<=? AND f.labeled BETWEEN a.start+300 AND ?
+        AND f.winner IN ('Up','Down') ORDER BY a.start DESC LIMIT ?""", (start,start,start,CAL_MAX))
+    inputs, labels = [], []
+    for payload,winner in rows:
+        values = json.loads(payload)["signals"]["values"]
+        vector = [values.get(key) for key in FEATURES]
+        if None not in vector:
+            inputs.append(vector)
+            labels.append(winner=="Up")
+    result["sample"] = len(labels)
+    if min(labels.count(True), labels.count(False)) < 20:
+        return result
+    from sklearn.neural_network import MLPClassifier
+    from sklearn.preprocessing import StandardScaler
+    scaler = StandardScaler().fit(inputs)
+    model = MLPClassifier(hidden_layer_sizes=(10,), random_state=17, max_iter=100)
+    model.fit(scaler.transform(inputs), labels)
+    result["side"] = "Up" if model.predict(scaler.transform([current]))[0] else "Down"
     return result
 
 
@@ -63,6 +109,8 @@ def describe(snapshot):
     values = snapshot["values"]
     parts = [f"{name} {values[key]} {unit}" if values[key] is not None else f"{name} sin muestra"
              for name,key,unit in zip(names,SIGNALS,("pb","pb","pb","veces"),strict=True)]
+    for key, label in (("range_position_20m","posición en rango 20 min"), ("rising_fraction_10m","fracción alcista 10 min")):
+        parts.append(f"{label}: {values.get(key, 'sin muestra')}")
     if snapshot["bars_through"] is not None:
         lag = snapshot["cutoff"]-snapshot["bars_through"]
         parts.append(f"minutos de volumen/rango cerrados hasta {lag} s antes de abrir")

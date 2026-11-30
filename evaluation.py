@@ -159,7 +159,14 @@ def opening_comparison(studies, records, scored, proposals, orders):
         return dict(candidates=len(candidates),warming=len(candidates)-len(eligible),
                     matched=trading_scores([row for _,row in eligible]),
                     filtered=trading_scores([row for decision,row in eligible if decision=="compraría"]))
-    return dict(prompts=groups,shadow=compare(phases["hasta_15"]+phases["de_15_a_30"]),
+    neural = []
+    for variant in ("base", "ampliada"):
+        for side in ("Up", "Down"):
+            cases = [by_start[s]["official_side"] for s, study in studies.items()
+                     if study.get("arm")==variant and study.get("neural", {}).get("side")==side
+                     and s in by_start and by_start[s]["official_side"] in ("Up","Down")]
+            neural.append(dict(arm=variant, side=side, resolved=len(cases), correct=cases.count(side)))
+    return dict(neural=neural,prompts=groups,shadow=compare(phases["hasta_15"]+phases["de_15_a_30"]),
                 by_entry={phase:compare(candidates) for phase,candidates in phases.items()})
 
 
