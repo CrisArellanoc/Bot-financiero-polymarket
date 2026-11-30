@@ -22,10 +22,11 @@ import yahoo_predictor
 import btc_reference
 import coinbase_feed
 import paper_audit
+import paper_exit
 import evaluation
 from remote_models import RemoteLaya, RemoteSupervisor, RemoteModelError
 from settings import load_settings
-from paper_stake import sale_quote
+from paper_stake import sale_fill
 from autonomy import Limits, PaperLedger, number
 from market_history import iso, normalize_resolved
 from polymarket_public import CLOB, GAMMA, DataError, get_json, inspect_book, inspect_market
@@ -97,22 +98,76 @@ def orderbook(view, side):
     return result
 
 
-def record_contract_quote(db, start, side, raw, result):
-    book, top, _, ts = result
+def exit_quote_is_fresh(start, observed, ts, now):
+    return start <= ts <= observed <= now < start+300 and now-ts <= LIMITS.max_book_age_seconds
+
+
+def record_contract_quote(db, start, side, raw, result, *, can_sell=False):
+    book, top, observed, ts = result
     if ts < start or time.time() >= start+300:
         raise DataError("Libro fuera del intervalo")
-    position = db.execute("SELECT shares FROM orders WHERE market_id=? AND outcome=? AND settled_at IS NULL",
-                          (slug(start),side)).fetchone()
+    market = slug(start)
     with db:
         db.execute("INSERT OR REPLACE INTO contract_quotes VALUES(?,?,?,?,?)",
                    (start,side,ts,top["best_bid"],top["best_ask"]))
+        position = db.execute("SELECT shares,cost FROM orders WHERE market_id=? AND outcome=? AND settled_at IS NULL",
+                              (market,side)).fetchone()
         if position:
             try:
-                proceeds = str(sale_quote(raw,book,position[0]))
+                fill = sale_fill(raw,book,position[0])
             except API_ERRORS:
-                proceeds = None
+                fill = None
             db.execute("INSERT OR REPLACE INTO position_marks VALUES(?,?,?,?)",
-                       (slug(start),ts,top["best_bid"],proceeds))
+                       (market,ts,top["best_bid"],str(fill["net"]) if fill else None))
+            if (can_sell and fill and fill["net"] > number(position[1])
+                    and exit_quote_is_fresh(start,observed,ts,time.time())
+                    and not db.execute("SELECT 1 FROM audit_events WHERE start=? AND kind='exit_opportunity'",(start,)).fetchone()):
+                paper_audit.append(db,start,"exit_opportunity",
+                    paper_exit.observation(db,start,side,*position,fill,ts,observed))
+
+
+def manual_paper_exit(path, start):
+    """Revalida precio y liquidez tras el clic y cierra toda la posición una vez."""
+    if not start <= time.time() < start+300:
+        raise DataError("El intervalo ya no está abierto")
+    market = slug(start)
+    with closing(sqlite3.connect(path,timeout=10)) as db:
+        position = db.execute("SELECT outcome FROM orders WHERE market_id=? AND settled_at IS NULL",(market,)).fetchone()
+        if position is None:
+            raise DataError("La posición ya está cerrada o no existe")
+        side = position[0]
+        _,view,raw = market_for(start)
+        must_be_open(view)
+        book, _, observed, ts = read_book(view,side)
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""SELECT shares,cost FROM orders
+                WHERE market_id=? AND outcome=? AND end=? AND settled_at IS NULL""",(market,side,start+300)).fetchone()
+            if row is None:
+                raise DataError("La posición ya está cerrada o no existe")
+            try:
+                fill = sale_fill(raw,book,row[0])
+            except (ValueError,KeyError,TypeError) as exc:
+                raise DataError("No se puede verificar una venta completa con el libro y las comisiones actuales") from exc
+            at = time.time()
+            if not exit_quote_is_fresh(start,observed,ts,at):
+                raise DataError("Cotización vencida o fuera del intervalo")
+            if fill["net"] <= number(row[1]):
+                raise DataError("La cotización actual ya no deja ganancia neta")
+            sale = paper_exit.observation(db,start,side,*row,fill,ts,at)
+            at = time.time()
+            if not exit_quote_is_fresh(start,observed,ts,at):
+                raise DataError("Cotización vencida o fuera del intervalo")
+            sale.update(settled_at=at,reason="Salida manual con ganancia neta")
+            db.execute("UPDATE orders SET settled_at=?,payout=?,pnl=? WHERE market_id=?",
+                       (at,sale["payout"],sale["pnl"],market))
+            cash = number(db.execute("SELECT cash FROM account WHERE id=1").fetchone()[0])
+            db.execute("UPDATE account SET cash=? WHERE id=1",(str(cash+fill["net"]),))
+            db.execute("DELETE FROM position_marks WHERE market_id=?",(market,))
+            receipt = paper_audit.append(db,start,"early_sale",sale)
+            db.execute("INSERT INTO trace(start,at,source,target,message,payload) VALUES(?,?,?,?,?,?)",
+                       (start,at,"Riesgo","Cartera",sale["reason"],dump({"pnl":sale["pnl"],"recibo":receipt})))
+        return sale
 
 
 def costs(raw, book, limit):
@@ -150,11 +205,12 @@ def chart_feed(path, stop):
             try:
                 if cached is None or cached["slug"] != slug(start):
                     _, cached, raw = market_for(start)
+                can_sell = cached.get("active") is True and cached.get("closed") is False and cached.get("accepting_orders") is True
                 up = None
                 for side in ("Up","Down"):
                     try:
                         result = read_book(cached, side)
-                        record_contract_quote(db,start,side,raw,result)
+                        record_contract_quote(db,start,side,raw,result,can_sell=can_sell)
                         if side == "Up":
                             up = result
                     except API_ERRORS:
@@ -326,7 +382,11 @@ class Agent:
             winner = record["outcome"]
             order = self.db.execute("SELECT settled_at FROM orders WHERE market_id=?", (slug(start),)).fetchone()
             if order and order[0] is None:
-                self.ledger.settle(slug(start), winner, seen, time.time(), final_verified=True)
+                try:
+                    self.ledger.settle(slug(start), winner, seen, time.time(), final_verified=True)
+                except ValueError:
+                    if self.db.execute("SELECT settled_at FROM orders WHERE market_id=?", (slug(start),)).fetchone() in (None,(None,)):
+                        raise
             with self.db:
                 self.db.execute("UPDATE forecasts SET winner=?, labeled=? WHERE start=?", (winner, seen, start))
                 self.emit(start, "Gamma", "Entrenamiento", "Resultado oficial verificado", ganador=winner)
@@ -408,6 +468,9 @@ def snapshot(path, selected=None):
                          win_rate=wins/len(settled) if settled else None,
                          orders=list(reversed(ledger[-200:])),total=len(ledger))
         portfolio["early_sales"] = rows("SELECT a.start,a.at,a.payload,f.winner FROM audit_events a LEFT JOIN forecasts f ON f.start=a.start WHERE a.kind='early_sale' ORDER BY a.id DESC LIMIT 200")
+        manual_exits = {r["start"] for r in portfolio["early_sales"] if json.loads(r["payload"]).get("policy")==paper_exit.POLICY}
+        for order in portfolio["orders"]:
+            order["exit_manual"] = order["end"]-300 in manual_exits
         mode_table = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='paper_mode'").fetchone()
         portfolio["exploration"] = bool(mode_table and db.execute("SELECT exploration FROM paper_mode WHERE id=1").fetchone()[0])
         portfolio["daily_loss_enabled"] = bool(db.execute("SELECT daily_loss_enabled FROM paper_controls WHERE id=1").fetchone()[0])
@@ -434,6 +497,8 @@ def snapshot(path, selected=None):
                 elif "value_shadow" in data:
                     brain["value_shadow"] = data["value_shadow"]
         attempts = rows("SELECT b.*,o.pnl AS settled_pnl,o.payout AS settled_payout,d.rationale FROM bet_attempts b LEFT JOIN brain_decisions d ON d.start=b.start LEFT JOIN orders o ON o.market_id=('btc-updown-5m-'||b.start) ORDER BY b.id DESC LIMIT 200")
+        for attempt in attempts:
+            attempt["exit_manual"] = attempt["start"] in manual_exits
         models = rows("SELECT n,ready,report FROM models ORDER BY n DESC LIMIT 1")
         if models:
             models[0]["report"] = json.loads(models[0]["report"])
@@ -507,7 +572,7 @@ class Panel(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        if self.path != "/api/controls":
+        if self.path not in ("/api/controls","/api/paper-exit"):
             return self.send_error(404)
         origin = f"http://127.0.0.1:{self.server.server_port}"
         if self.headers.get("Origin") != origin or self.headers.get("Host") != origin.removeprefix("http://"):
@@ -517,6 +582,19 @@ class Panel(BaseHTTPRequestHandler):
             if not 0 < size <= 128 or self.headers.get("Content-Type") != "application/json":
                 raise ValueError()
             data = json.loads(self.rfile.read(size))
+        except (ValueError,TypeError):
+            return self.send_error(400)
+        if self.path == "/api/paper-exit":
+            if not isinstance(data,dict) or set(data) != {"start"} or type(data["start"]) is not int or data["start"]%300:
+                return self.send_error(400)
+            try:
+                sale = manual_paper_exit(self.db_path,data["start"])
+                return self.paper_exit_response(200,{"start":data["start"],"pnl":sale["pnl"],"payout":sale["payout"]})
+            except DataError as exc:
+                return self.paper_exit_response(409,{"error":str(exc)})
+            except (*API_ERRORS,sqlite3.Error):
+                return self.paper_exit_response(503,{"error":"No se pudo confirmar la venta con Polymarket o SQLite. Revisa el historial antes de reintentar."})
+        try:
             if not isinstance(data,dict) or set(data) != {"daily_loss_enabled"} or type(data["daily_loss_enabled"]) is not bool:
                 raise ValueError()
             with closing(sqlite3.connect(self.db_path,timeout=10)) as db:
@@ -529,6 +607,18 @@ class Panel(BaseHTTPRequestHandler):
         self.send_response(204)
         self.send_header("Content-Length","0")
         self.end_headers()
+
+    def paper_exit_response(self,status,data):
+        payload = dump(data).encode()
+        self.send_response(status)
+        self.send_header("Content-Type","application/json; charset=utf-8")
+        self.send_header("Cache-Control","no-store")
+        self.send_header("Content-Length",str(len(payload)))
+        self.end_headers()
+        try:
+            self.wfile.write(payload)
+        except (BrokenPipeError,ConnectionResetError):
+            pass
 
     def do_GET(self):
         url = urlsplit(self.path)

@@ -103,13 +103,14 @@ def size_for_budget(raw, book, limit, budget, allow_minimum=False):
     return {"shares": str(quantity), "fees": str(fees), "total_cost": str(total),
             "stake_budget": str(budget), "gross": str(gross), "minimum_adjusted": adjusted}
 
-def sale_quote(raw, book, shares):
-    """Proceeds for selling the entire position into current bids after fees."""
+def sale_fill(raw, book, shares):
+    """Precio bruto, comisión y niveles ejecutables para vender toda la posición."""
     remaining = number(shares)
     if remaining <= 0 or remaining < max(number(raw["orderMinSize"]), number(book["min_order_size"])):
         raise ValueError("La posición no alcanza el mínimo de venta")
     rate = fee_rate(raw)
     gross = fees = Decimal(0)
+    fills = []
     levels = sorted(((number(row["price"]), number(row["size"])) for row in book["bids"]), reverse=True)
     for price, size in levels:
         if not 0 < price < 1 or size <= 0:
@@ -117,7 +118,13 @@ def sale_quote(raw, book, shares):
         quantity = min(remaining, size)
         gross += quantity * price
         fees += quantity * rate * price * (1-price)
+        fills.append(dict(price=str(price),shares=str(quantity)))
         remaining -= quantity
         if not remaining:
-            return gross - fees.quantize(FEE_STEP, rounding=ROUND_UP)
+            fees = fees.quantize(FEE_STEP, rounding=ROUND_UP)
+            return dict(gross=gross,fees=fees,fee_rate=rate,net=gross-fees,fills=fills)
     raise ValueError("Profundidad insuficiente para vender la posición completa")
+
+
+def sale_quote(raw, book, shares):
+    return sale_fill(raw,book,shares)["net"]

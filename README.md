@@ -70,6 +70,12 @@ La pestaña lateral de apuestas se abre al recibir un intento nuevo o una actual
 
 El historial conserva costo, pago, resultado neto y capital realizado. Victoria/pérdida se refiere al resultado neto después de costos. Las operaciones pendientes no cuentan como victorias. La interfaz muestra las últimas 200 apuestas e intentos y totales completos. Los eventos y recibos completos permanecen en SQLite. La viñeta del profesor muestra respuestas remotas recientes y los errores por servicio; no certifica eficacia predictiva.
 
+### Tomar una ganancia en forma manual
+
+El botón **Tomar ganancia simulada** se habilita cuando el libro del lado comprado permite vender toda la posición con resultado neto positivo. Al pulsarlo, el bot vuelve a consultar el mercado y el libro. Si el precio, la profundidad o las comisiones ya no dejan ganancia, la posición sigue abierta. Una venta confirmada abona el importe neto a la cartera virtual y aparece en el historial con el precio, la comisión y el recibo de auditoría. Sin pulsar el botón, la posición se mantiene hasta el resultado oficial.
+
+Cada mercado registra la primera oportunidad rentable y la salida confirmada, cuando la hay. Tras la publicación del resultado, estos datos comparan el neto de vender con el neto de mantener. En **Reajuste de la red con salidas anticipadas**, el notebook entrena una red de 10 neuronas con dichos ejemplos y reserva un periodo cronológico para evaluar. Las observaciones del mismo mercado permanecen juntas. El entrenamiento del notebook usa el archivo SQLite en modo lectura. El bot sigue consultando Qwen por chat para las señales de apertura.
+
 ## Historial auditable
 
 Cada intento tiene enlaces a `/api/audit?start=APERTURA_UNIX`. También puedes abrir [la exportación completa](http://127.0.0.1:8765/api/audit) y guardarla como JSON desde el navegador. Incluye evidencia congelada, respuesta validada, propuesta, confirmación o rechazo, orden y resolución. Los importes contables se conservan como texto decimal.

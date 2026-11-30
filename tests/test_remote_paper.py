@@ -2,7 +2,9 @@ import json,tempfile,unittest
 from pathlib import Path
 from unittest.mock import Mock,patch
 from remote_paper import RemoteAgent, opening_messages, opening_spot_changes
-from live_paper import snapshot
+from live_paper import manual_paper_exit, record_contract_quote, snapshot
+from polymarket_public import DataError
+from paper_exit import training_rows
 from remote_models import RemoteModelTimeout
 import paper_audit as audit
 import btc_reference as btc
@@ -71,18 +73,103 @@ class RemotePaperTests(unittest.TestCase):
   self.assertEqual(self.agent.ledger.cash,100)
   self.assertEqual(snapshot(self.path)["evaluation"]["overall"]["prediction"]["classification_n"],0)
 
- def test_early_sale_once_and_official_resolution(self):
+ def test_manual_exit_credits_subcent_profit_once_and_keeps_official_label(self):
   self.decide()
-  self.brain.decide.return_value=dict(action="Down",p_up=.2,reason="Cambio de tendencia",refs=["E0"])
-  with self.db:self.db.execute("INSERT INTO btc_spot_quotes VALUES(3059,3059,3060,59990)")
-  with patch('live_paper.time.time',return_value=3060),patch('live_paper.market_for',return_value=({},self.view,self.raw)),patch('live_paper.orderbook',return_value=(dict(self.book,bids=[dict(price=".45",size="20")]),{},3060,3060)):
-   for _ in range(2):self.agent.review_position(3000,"Up","6","3.00000000")
-  self.assertAlmostEqual(float(self.agent.ledger.cash),99.70)
-  self.assertEqual(len(snapshot(self.path)["portfolio"]["early_sales"]),1)
+  result=(dict(self.book,bids=[dict(price=".5001",size="20")]),dict(best_bid=.5001,best_ask=.501),3060,3060)
+  with patch('live_paper.time.time',return_value=3060),patch('live_paper.market_for',return_value=({},self.view,self.raw)),patch('live_paper.read_book',return_value=result):
+   for _ in range(2):
+    record_contract_quote(self.db,3000,"Up",self.raw,result,can_sell=True)
+   self.assertEqual(self.agent.ledger.cash,97)
+   self.assertEqual(training_rows(self.db),[])
+   sale=manual_paper_exit(self.path,3000)
+   self.assertEqual(float(sale["pnl"]),.0006)
+   with self.assertRaisesRegex(DataError,"cerrada"):
+    manual_paper_exit(self.path,3000)
+  self.assertAlmostEqual(float(self.agent.ledger.cash),100.0006)
+  self.brain.decide.assert_called_once()
+  state=snapshot(self.path)
+  self.assertEqual(len(state["portfolio"]["early_sales"]),1)
+  self.assertTrue(state["bet_attempts"][0]["exit_manual"])
+  self.assertTrue(state["portfolio"]["orders"][0]["exit_manual"])
   with patch('live_paper.time.time',return_value=3400),patch('live_paper.market_for',return_value=({},None,None)),patch('live_paper.normalize_resolved',return_value={'outcome':'Down'}):self.agent.resolve(3400)
-  self.assertAlmostEqual(float(self.agent.ledger.cash),99.70)
+  self.assertAlmostEqual(float(self.agent.ledger.cash),100.0006)
   self.assertTrue(audit.export(self.path,3000)["receipts_verified"])
   self.assertEqual(snapshot(self.path)["portfolio"]["early_sales"][0]["winner"],"Down")
+  samples=training_rows(self.db)
+  self.assertEqual([s["kind"] for s in samples],["exit_opportunity","early_sale"])
+  self.assertEqual([s["held_won"] for s in samples],[0,0])
+  self.assertEqual(samples[-1]["hold_net"],-3)
+  self.assertAlmostEqual(samples[-1]["sale_net"],.0006)
+
+ def test_positive_mark_alone_keeps_position_until_official_resolution(self):
+  self.decide()
+  result=(dict(self.book,bids=[dict(price=".62",size="20")]),dict(best_bid=.62,best_ask=.63),3060,3060)
+  with patch("live_paper.time.time",return_value=3060):
+   record_contract_quote(self.db,3000,"Up",self.raw,result,can_sell=True)
+   self.assertEqual(self.agent.ledger.cash,97)
+   self.assertTrue(snapshot(self.path)["portfolio"]["orders"][0]["sale_pnl"]>0)
+  with patch("live_paper.time.time",return_value=3400),patch("live_paper.market_for",return_value=({},None,None)),patch("live_paper.normalize_resolved",return_value={"outcome":"Up"}):
+   self.agent.resolve(3400)
+  self.assertEqual(self.agent.ledger.cash,103)
+  self.assertEqual(snapshot(self.path)["portfolio"]["early_sales"],[])
+  samples=training_rows(self.db)
+  self.assertEqual(len(samples),1)
+  self.assertEqual(samples[0]["kind"],"exit_opportunity")
+  self.assertEqual(samples[0]["hold_net"],3)
+
+ def test_manual_sale_rechecks_fees_freshness_depth_and_market_status(self):
+  self.decide()
+  with patch("live_paper.time.time",return_value=3060),patch("live_paper.market_for") as market,patch("live_paper.read_book") as read:
+   for price,size,ts,fees,message in (
+       (".501","6",3060,True,"ya no deja ganancia"),
+       (".50","6",3060,False,"ya no deja ganancia"),
+       (".60","2",3060,False,"venta completa"),
+       (".60","6",3040,False,"vencida"),
+       (".60","6",3061,False,"vencida")):
+    raw=dict(self.raw,feesEnabled=fees,feeSchedule=dict(exponent=1,takerOnly=True,rate=".05"))
+    market.return_value=({},self.view,raw)
+    read.return_value=(dict(self.book,bids=[dict(price=price,size=size)]),{},3060,ts)
+    with self.assertRaisesRegex(DataError,message):
+     manual_paper_exit(self.path,3000)
+   market.return_value=({},dict(self.view,accepting_orders=False),self.raw)
+   with self.assertRaisesRegex(DataError,"no acepta"):
+    manual_paper_exit(self.path,3000)
+  self.assertEqual(self.agent.ledger.cash,97)
+  self.assertEqual(self.db.execute("SELECT settled_at FROM orders").fetchone(),(None,))
+  self.assertEqual(snapshot(self.path)["portfolio"]["early_sales"],[])
+
+ def test_paper_exit_http_requires_local_origin_and_rejects_repeated_click(self):
+  from functools import partial
+  from http.server import ThreadingHTTPServer
+  from threading import Thread
+  from urllib.error import HTTPError
+  from urllib.request import Request,urlopen
+  from live_paper import Panel
+  self.decide()
+  server=ThreadingHTTPServer(('127.0.0.1',0),partial(Panel,db_path=self.path))
+  worker=Thread(target=server.serve_forever);worker.start()
+  base=f'http://127.0.0.1:{server.server_port}'
+  def request(origin,payload):
+   return urlopen(Request(base+'/api/paper-exit',data=payload,
+     headers={'Content-Type':'application/json','Origin':origin},method='POST'),timeout=5)
+  try:
+   with patch("live_paper.time.time",return_value=3060),patch("live_paper.market_for",return_value=({},self.view,self.raw)) as market,patch("live_paper.read_book",return_value=(dict(self.book,bids=[dict(price=".52",size="6")]),{},3060,3060)):
+    for origin,payload,status in (('https://elsewhere.invalid',b'{"start":3000}',403),(base,b'{"start":true}',400)):
+     with self.assertRaises(HTTPError) as rejected:
+      request(origin,payload)
+     rejected.exception.close()
+     self.assertEqual(rejected.exception.code,status)
+    market.assert_not_called()
+    with request(base,b'{"start":3000}') as response:
+     self.assertAlmostEqual(float(json.load(response)["pnl"]),.12)
+    with self.assertRaises(HTTPError) as repeated:
+     request(base,b'{"start":3000}')
+    with repeated.exception as response:
+     self.assertEqual(response.code,409)
+     self.assertIn("cerrada",json.load(response)["error"])
+  finally:
+   server.shutdown();server.server_close();worker.join()
+  self.assertAlmostEqual(float(self.agent.ledger.cash),100.12)
  def test_exploration_can_sample_a_weak_forecast_at_observed_price(self):
   self.agent.exploration=True
   self.brain.decide.return_value=dict(action="Up",p_up=.50,reason="Empate",refs=["E0"])

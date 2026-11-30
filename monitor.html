@@ -756,6 +756,13 @@
         <div class="metric"><small>Compras simuladas</small><strong id="orders">—</strong></div>
         <div class="metric"><small>Pronósticos resueltos</small><strong id="labels">—</strong></div>
       </section>
+      <section class="bar" aria-label="Salida manual de la posición simulada">
+        <div>
+          <strong id="paperExitMark">Sin posición abierta en el intervalo actual</strong>
+          <p id="paperExitStatus" class="section-note" role="status"></p>
+        </div>
+        <button id="paperExitButton" type="button" disabled>Tomar ganancia simulada</button>
+      </section>
       <section class="layout">
         <article>
           <div class="bar">
@@ -1900,6 +1907,11 @@
         if (cls) n.className = cls
         return n
       }
+      function pnlMoney(amount) {
+        const value = Number(amount)
+        return value !== 0 && Math.abs(value) < .01
+          ? value.toFixed(12).replace(/0+$/, "") + " USD" : money(value)
+      }
       class BetPanel {
         constructor() {
           this.dialog = el("betDrawer")
@@ -1944,7 +1956,7 @@
           )
           const latest = records[0],
             stamp = latest
-              ? `${latest.id}/${latest.status}/${latest.actual_cost}/${latest.reason}`
+              ? `${latest.id}/${latest.status}/${latest.actual_cost}/${latest.reason}/${latest.exit_manual ? latest.settled_pnl : ""}`
               : "empty"
           const known = this.seen !== null,
             changed = this.seen !== stamp
@@ -1969,7 +1981,7 @@
                 badge = node(
                   "span",
                   executed
-                    ? "Apuesta simulada ejecutada"
+                    ? (record.exit_manual ? "Salida manual con ganancia" : "Apuesta simulada ejecutada")
                     : rejected
                       ? "No se realizó la apuesta"
                       : "Ejecución sin confirmar",
@@ -1992,7 +2004,7 @@
                   executed && record.actual_cost != null ? money(record.actual_cost) : "—",
                 ],
                 ...(executed ? [["Resultado", record.settled_pnl == null ? "Pendiente de liquidación" :
-                  (Number(record.settled_pnl)<0 ? "Pérdida" : Number(record.settled_pnl)>0 ? "Victoria" : "Neutra") + " · " + money(record.settled_pnl)],
+                  (Number(record.settled_pnl)<0 ? "Pérdida" : Number(record.settled_pnl)>0 ? "Victoria" : "Neutra") + " · " + pnlMoney(record.settled_pnl)],
                   ["Pago final", record.settled_payout == null ? "—" : money(record.settled_payout)]] : []),
                 ["Modelo", record.model ?? "—"],
               ])
@@ -2547,6 +2559,43 @@
           dailyToggle.disabled = false
         }
       })
+      let paperExitStart = null, paperExitBusy = false, paperExitResult = null
+      const paperExitButton = el("paperExitButton")
+      function updateManualExit(s) {
+        const order = s.portfolio?.orders?.find(o => o.end === s.current+300 && o.settled_at == null)
+        const pnl = order?.sale_pnl
+        const closedHere = paperExitResult?.start === s.current && paperExitResult?.confirmed
+        paperExitStart = order && pnl > 0 && Date.now()/1000 < order.end && !closedHere ? s.current : null
+        paperExitButton.disabled = paperExitBusy || paperExitStart == null
+        set("paperExitMark", closedHere ? "Posición cerrada en simulación" : order
+          ? "Posición " + order.outcome + " · " + (pnl == null ? "Esperando cotización ejecutable"
+            : "Resultado neto si vendes " + pnlMoney(pnl))
+          : "Sin posición abierta en el intervalo actual")
+        if (!paperExitBusy)
+          set("paperExitStatus", paperExitResult?.start === s.current ? paperExitResult.detail : order
+            ? "Si mantienes la posición, se liquida al cierre oficial." : "")
+      }
+      paperExitButton.addEventListener("click", async () => {
+        const start = paperExitStart
+        if (start == null || paperExitBusy) return
+        paperExitBusy = true
+        paperExitButton.disabled = true
+        set("paperExitStatus", "Verificando precio y liquidez de salida")
+        try {
+          const response = await fetch("/api/paper-exit", {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ start }),
+          })
+          const data = await response.json().catch(() => null)
+          if (!response.ok || !data) throw new Error(data?.error || "No se confirmó la salida. Revisa el historial.")
+          paperExitResult = { start, confirmed: true, detail: "Ganancia abonada al saldo simulado · " + pnlMoney(data.pnl) }
+        } catch (error) {
+          paperExitResult = { start, confirmed: false, detail: error.message || "Revisa el historial antes de reintentar." }
+        } finally {
+          paperExitBusy = false
+          set("paperExitStatus", paperExitResult.detail)
+          await refresh()
+        }
+      })
       let timerEnd = null
       function updateWindowTimer() {
         if (timerEnd === null) return
@@ -2611,6 +2660,7 @@
       }
 
       function render(s) {
+        updateManualExit(s)
         const asks = new Map((s.contract_quotes || []).map(q => [q.side,q.ask]))
         set("contractAsks", ["Up","Down"].map(side => side+" "+(asks.get(side)==null ? "—" : (100*asks.get(side)).toFixed(1)+"¢")).join(" · "))
         timerEnd = s.focus + 300
@@ -2627,8 +2677,8 @@
           exits.replaceChildren(...sales.map(row => {
             const item = document.createElement("p"), sale = JSON.parse(row.payload)
             item.textContent = new Date(row.at*1000).toLocaleString() + " · " + sale.side +
-              " · Venta neta $" + Number(sale.payout).toFixed(2) + " · Resultado $" +
-              Number(sale.pnl).toFixed(2) + " · " + sale.reason + (row.winner ? " · Diferencia frente a mantener: $" + (Number(sale.payout) - (row.winner === sale.side ? Number(sale.shares) : 0)).toFixed(2) : " · Pendiente de resolución")
+              " · Venta neta " + money(sale.payout) + " · Resultado " +
+              pnlMoney(sale.pnl) + " · " + sale.reason + (row.winner ? " · Diferencia frente a mantener " + pnlMoney(Number(sale.payout) - (row.winner === sale.side ? Number(sale.shares) : 0)) : " · Pendiente de resolución")
             return item
           }))
           if (!sales.length) exits.textContent = "Aún no hay ventas anticipadas."
@@ -2654,11 +2704,11 @@
               order.outcome,
               money(order.cost),
               order.bid == null ? "—" : (100*order.bid).toFixed(1)+"¢",
-              order.sale_pnl == null ? "—" : money(order.sale_pnl),
+              order.sale_pnl == null ? "—" : pnlMoney(order.sale_pnl),
               money(order.shares),
               done ? money(order.payout) : "—",
-              done ? money(pnl) : "—",
-              done ? (pnl > 0 ? "Victoria" : pnl < 0 ? "Pérdida" : "Neutra") : (Date.now()/1000 >= order.end ? "Esperando resolución oficial" : "Abierta"),
+              done ? pnlMoney(pnl) : "—",
+              done ? (order.exit_manual ? "Salida manual con ganancia" : pnl > 0 ? "Victoria" : pnl < 0 ? "Pérdida" : "Neutra") : (Date.now()/1000 >= order.end ? "Esperando resolución oficial" : "Abierta"),
               done ? money(order.capital_realized) : "—",
             ]) {
               const cell = node("td", value)

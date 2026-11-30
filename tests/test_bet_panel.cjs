@@ -13,7 +13,7 @@ function fixture(){
  const elements=new Map(),el=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id)}
  const node=(tag,text,cls)=>{const e=new Element();e.tag=tag;e.textContent=text??'';e.className=cls;return e}
  const document={hidden:false},html=readFileSync(path.join(__dirname,'../monitor.html'),'utf8')
- const start=html.indexOf('class BetPanel {'),end=html.indexOf('const betPanel =',start)
+ const start=html.indexOf('function pnlMoney('),end=html.indexOf('const betPanel =',start)
  const Panel=vm.runInNewContext(html.slice(start,end)+';BetPanel',{el,node,document,set:(id,text)=>el(id).textContent=text,money:n=>Number(n).toFixed(2)+' USD',local:String,encodeURIComponent})
  const flat=e=>e.textContent+' '+e.children.map(flat).join(' ')
  return {panel:new Panel(),el,document,flat}
@@ -59,4 +59,13 @@ test('Un recibo ejecutado se actualiza al llegar una pérdida con pago cero',()=
  f.panel.update(s)
  assert.match(f.flat(f.el('betAttempts')),/Pérdida · -3.00 USD/)
  assert.match(f.flat(f.el('betAttempts')),/Pago final\s+0.00 USD/)
+})
+
+test('La salida manual muestra una ganancia menor a un centavo',()=>{
+ const f=fixture(),s=state()
+ s.bet_attempts=[{id:1,start:3000,at:3002,status:'filled_paper',actual_cost:'3',reason:'Registrada',
+  exit_manual:true,settled_pnl:'.0006',settled_payout:'3.0006'}]
+ f.panel.update(s)
+ assert.match(f.flat(f.el('betAttempts')),/Salida manual con ganancia/)
+ assert.match(f.flat(f.el('betAttempts')),/Victoria · 0.0006 USD/)
 })
