@@ -95,7 +95,7 @@ class RemoteAgent(live.Agent):
         if start <= now < start+12 and self.brain:
             # La referencia se publica al abrir. Esperar su llegada evita rechazar
             # por una carrera entre el hilo de datos y el corte de apertura.
-            target_ready = self.db.execute("SELECT 1 FROM btc_targets WHERE start=? AND seen<=? AND source IN (?,?,?)",(start,now,*btc_reference.TARGET_SOURCES)).fetchone()
+            target_ready = self.db.execute("SELECT 1 FROM btc_targets WHERE start=? AND seen<=? AND source IN (?,?,?,?)",(start,now,*btc_reference.TARGET_SOURCES)).fetchone()
             if not target_ready:
                 self.status("waiting","Esperando el precio a superar oficial dentro de la ventana de apertura")
                 return
@@ -113,7 +113,7 @@ class RemoteAgent(live.Agent):
                 raise ValueError("API del profesor no configurada; se abstiene sin usar modelos locales")
             ticks = self.db.execute("SELECT seen,ts,bid,ask,bid_size,ask_size FROM ticks WHERE start=?",(start,)).fetchall()
             x,available = live.ml.features(ticks,start)  # Indicadores deterministas; ninguna red local.
-            target = self.db.execute("SELECT seen,price,source FROM btc_targets WHERE start=? AND seen<=? AND source IN (?,?,?)",(start,now,*btc_reference.TARGET_SOURCES)).fetchone()
+            target = self.db.execute("SELECT seen,price,source FROM btc_targets WHERE start=? AND seen<=? AND source IN (?,?,?,?)",(start,now,*btc_reference.TARGET_SOURCES)).fetchone()
             if target is None:
                 raise ValueError("Polymarket aún no entregó una referencia válida para la apertura")
             quote = self.db.execute("""SELECT ts,seen,price FROM btc_spot_quotes
@@ -185,7 +185,7 @@ class RemoteAgent(live.Agent):
                 self.finish(start,"abstained","Abstención del LLM: "+answer["reason"])
                 return
             side = answer["action"]
-            current_target=self.db.execute("SELECT price FROM btc_targets WHERE start=? AND source IN (?,?,?)",
+            current_target=self.db.execute("SELECT price FROM btc_targets WHERE start=? AND source IN (?,?,?,?)",
                 (start,*btc_reference.TARGET_SOURCES)).fetchone()
             if current_target is None or abs(number(current_target[0])-number(target[1]))>number("0.000001"):
                 raise ValueError("El precio a superar se corrigió durante la consulta; se rechaza para no apostar con una referencia anterior")
@@ -259,7 +259,7 @@ class RemoteAgent(live.Agent):
         live.must_be_open(view)
         book,_,_,_ = live.orderbook(view,side)
         indicative = sale_quote(raw,book,shares)
-        target = self.db.execute("SELECT price FROM btc_targets WHERE start=? AND source IN (?,?,?)",
+        target = self.db.execute("SELECT price FROM btc_targets WHERE start=? AND source IN (?,?,?,?)",
             (start,*btc_reference.TARGET_SOURCES)).fetchone()
         now = time.time()
         ticks = self.db.execute("""SELECT ts,price FROM btc_spot_quotes

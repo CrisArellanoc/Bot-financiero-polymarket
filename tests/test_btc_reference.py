@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import btc_reference as btc
 from live_paper import Agent, snapshot
@@ -34,6 +34,7 @@ class ReferenceTests(unittest.TestCase):
                 stop=Mock()
                 stop.is_set.side_effect=[False,False,True]
                 with patch("btc_reference.time.time",return_value=3005), \
+                     patch("btc_reference.web_twap_target",side_effect=ValueError("no price")), \
                      patch("btc_reference.target",side_effect=[ValueError("no price"),59960.]) as get:
                     btc.collect(path,stop)
                 self.assertEqual(get.call_count,2)
@@ -45,6 +46,46 @@ class ReferenceTests(unittest.TestCase):
                 self.assertEqual(snapshot(path,3000)["btc"]["target"]["price"],59962.)
                 self.assertIsNone(snapshot(path,3300)["btc"]["target"])
             finally: agent.ledger.close()
+
+    def test_web_target_requests_exact_market_with_twap_flags(self):
+        from urllib.parse import parse_qs, urlsplit
+        response = MagicMock()
+        with patch("btc_reference.urlopen",return_value=response) as fetch, \
+             patch("btc_reference.json.load",return_value={"openPrice":59001.25,"closePrice":None,"incomplete":True}):
+            self.assertEqual(btc.web_twap_target(3000),59001.25)
+        request = fetch.call_args.args[0]
+        self.assertNotIn("Authorization",request.headers)
+        self.assertEqual(parse_qs(urlsplit(request.full_url).query),{
+            "symbol":["BTC"],"variant":["fiveminute"],
+            "eventStartTime":["1970-01-01T00:50:00Z"],"endDate":["1970-01-01T00:55:00Z"],
+            "twapEnabled":["true"],"twapLookbackSeconds":["60"]})
+        for price in (None,True,0,float("inf")):
+            with patch("btc_reference.urlopen",return_value=response), \
+                 patch("btc_reference.json.load",return_value={"openPrice":price}):
+                with self.assertRaises(ValueError):
+                    btc.web_twap_target(3000)
+
+    def test_web_target_is_visible_before_gamma_and_persists_through_outages(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"paper.sqlite"
+            agent = Agent(path)
+            try:
+                with patch("btc_reference.target",side_effect=ValueError("Gamma pendiente")), \
+                     patch("btc_reference.web_twap_target",side_effect=[59001.25,OSError("fuera de servicio")]), \
+                     patch("btc_reference.time.time",return_value=3004):
+                    self.assertTrue(btc.refresh_target(agent.db,3000))
+                    self.assertTrue(btc.refresh_target(agent.db,3000))
+                target = snapshot(path,3000)["btc"]["target"]
+                self.assertEqual(target["kind"],"web_twap")
+                self.assertEqual(target["source"],btc.WEB_TWAP_SOURCE)
+                self.assertEqual(target["price"],59001.25)
+                with patch("btc_reference.target",return_value=59001.5):
+                    self.assertTrue(btc.refresh_target(agent.db,3000))
+                confirmed = snapshot(path,3000)["btc"]["target"]
+                self.assertEqual(confirmed["kind"],"confirmed")
+                self.assertEqual(confirmed["price"],59001.5)
+            finally:
+                agent.ledger.close()
 
     def test_twap_rejects_wrong_source_symbol_window_and_stale_prices(self):
         base={"v":1,"channel":btc.TOPIC,"payload":{

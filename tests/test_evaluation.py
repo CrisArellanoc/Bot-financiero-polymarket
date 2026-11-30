@@ -99,11 +99,15 @@ class TargetCorrectionTests(unittest.TestCase):
     with db:
      db.execute('INSERT INTO btc_targets VALUES(3000,3001,59900,?)',(btc.SOURCE,))
      db.execute("INSERT INTO btc_twap_quotes VALUES(3001,3002,60001,'Polymarket','60001')")
-    with patch('btc_reference.time.time',return_value=3005),patch('btc_reference.target',side_effect=ValueError()):
+    with (patch('btc_reference.time.time',return_value=3005),
+          patch('btc_reference.target',side_effect=ValueError()),
+          patch('btc_reference.web_twap_target',side_effect=ValueError())):
      self.assertFalse(btc.refresh_target(db,3000))
     self.assertIsNone(snapshot(path,3000)['btc']['target'])
     with db:db.execute("INSERT INTO btc_twap_quotes VALUES(3000,3002,60000,'Polymarket','60000')")
-    with patch('btc_reference.time.time',return_value=3005),patch('btc_reference.target',side_effect=ValueError()):
+    with (patch('btc_reference.time.time',return_value=3005),
+          patch('btc_reference.target',side_effect=ValueError()),
+          patch('btc_reference.web_twap_target',side_effect=ValueError())):
      self.assertTrue(btc.refresh_target(db,3000))
     self.assertEqual(snapshot(path,3000)['btc']['target']['price'],60000)
     with patch('btc_reference.time.time',return_value=3010),patch('btc_reference.target',return_value=60000.25):btc.refresh_target(db,3000)

@@ -116,6 +116,16 @@ class RemotePaperTests(unittest.TestCase):
   with self.db:self.db.execute("UPDATE audit_events SET payload='{}' WHERE id=1")
   self.assertFalse(audit.verify(self.db))
   self.assertFalse(audit.export(self.path,3000)['chain_verified'])
+ def test_web_twap_reference_goes_into_frozen_evidence(self):
+  with self.db:
+   self.db.execute("UPDATE btc_targets SET source=? WHERE start=3000",(btc.WEB_TWAP_SOURCE,))
+  self.decide()
+  self.assertEqual(snapshot(self.path)["bet_attempts"][0]["status"],"filled_paper")
+  request=self.brain.decide.call_args.args[0]
+  self.assertEqual(request["price_to_beat"]["source"],btc.WEB_TWAP_SOURCE)
+  self.assertEqual(request["price_to_beat"]["price"],60000)
+  self.assertFalse(request["price_to_beat"]["gamma_confirmed"])
+
  def test_late_response_is_rejected(self):
   def slow(evidence,timeout):
    self.clock.return_value=3016

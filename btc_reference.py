@@ -1,21 +1,24 @@
 """Referencia pública de Gamma y TWAP de Chainlink a través de PolyBolt."""
 from contextlib import closing
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import json
 import math
 import sqlite3
 import time
 from urllib.error import HTTPError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 SOURCE = "https://polymarket.com/api/crypto/crypto-price"
+WEB_TWAP_SOURCE = SOURCE + "?twapEnabled=true&twapLookbackSeconds=60"
 GAMMA_SOURCE = "https://gamma-api.polymarket.com/events/slug/"
 LEGACY_OPENING_SOURCE = "Polymarket RTDS · Chainlink TWAP 60 s · apertura exacta"
 STREAM = "wss://ws-live-v2.polymarket.com/ws"
 TOPIC = "price.crypto.twap"
 QUOTE_SOURCE = "Polymarket PolyBolt · Chainlink TWAP 60 s"
 OPENING_TWAP_SOURCE = QUOTE_SOURCE + " · apertura exacta"
-TARGET_SOURCES = (GAMMA_SOURCE, OPENING_TWAP_SOURCE, LEGACY_OPENING_SOURCE)
+TARGET_SOURCES = (GAMMA_SOURCE, WEB_TWAP_SOURCE, OPENING_TWAP_SOURCE, LEGACY_OPENING_SOURCE)
 CREDENTIALS = ("POLYMARKET_CLOB_API_KEY", "POLYMARKET_CLOB_API_SECRET",
                "POLYMARKET_CLOB_API_PASSPHRASE", "CHAINLINK_API_KEY")
 
@@ -165,7 +168,7 @@ def target(start):
     expected_slug = "btc-updown-5m-"+str(start)
     request = Request(GAMMA_SOURCE+expected_slug,headers={"Accept":"application/json","User-Agent":"BTC-Research/1.0","Cache-Control":"no-cache"})
     try:
-        with urlopen(request,timeout=10) as response:
+        with urlopen(request,timeout=4) as response:
             raw = json.load(response)
     except HTTPError as exc:
         exc.close()
@@ -181,31 +184,61 @@ def target(start):
     return float(value)
 
 
-def refresh_target(db,start):
+def web_twap_target(start):
+    """Lee la apertura en la misma consulta TWAP de 60 s de la página del mercado."""
+    if start % 300:
+        raise ValueError("Intervalo BTC inválido")
+    opening = datetime.fromtimestamp(start,timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    ending = datetime.fromtimestamp(start+300,timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    query = urlencode({"symbol":"BTC","variant":"fiveminute","eventStartTime":opening,"endDate":ending,
+                       "twapEnabled":"true","twapLookbackSeconds":"60"})
+    request = Request(SOURCE+"?"+query,headers={"Accept":"application/json","User-Agent":"BTC-Research/1.0",
+                                                "Cache-Control":"no-cache"})
     try:
-        price=target(start)
-        observed=time.time()
-        source,kind=GAMMA_SOURCE,"confirmed"
+        with urlopen(request,timeout=4) as response:
+            payload = json.load(response)
+    except HTTPError as exc:
+        exc.close()
+        raise ValueError("Consulta web de TWAP no disponible") from None
+    price = payload.get("openPrice") if isinstance(payload,dict) else None
+    if type(price) not in (float,int) or not math.isfinite(price) or price <= 0:
+        raise ValueError("Polymarket aún no muestra la referencia TWAP de apertura")
+    return float(price)
+
+
+def refresh_target(db,start):
+    old = db.execute("SELECT price,source FROM btc_targets WHERE start=?",(start,)).fetchone()
+    try:
+        price = target(start)
+        source,kind = GAMMA_SOURCE,"confirmed"
     except (OSError,ValueError,TypeError,KeyError):
-        observed=time.time()
-        # No se aproxima con el primer tick posterior ni con un open spot.
-        exact=db.execute("SELECT price,source FROM btc_twap_quotes WHERE ts=? AND seen<=?",(start,observed)).fetchone()
-        if exact is None:
-            return False
-        price,quote_source=exact
-        source = OPENING_TWAP_SOURCE if quote_source == QUOTE_SOURCE else LEGACY_OPENING_SOURCE
-        kind = "opening_twap"
-    old=db.execute("SELECT price,source FROM btc_targets WHERE start=?",(start,)).fetchone()
-    if old and old[1]==GAMMA_SOURCE and source!=GAMMA_SOURCE:
-        return True
+        if old and old[1] == GAMMA_SOURCE:
+            return True
+        try:
+            price = web_twap_target(start)
+            source,kind = WEB_TWAP_SOURCE,"web_twap"
+        except (OSError,ValueError,TypeError,KeyError):
+            if old and old[1] == WEB_TWAP_SOURCE:
+                return True
+            # Como alternativa se acepta el TWAP exacto de PolyBolt o del antiguo RTDS.
+            exact = db.execute("SELECT price,source FROM btc_twap_quotes WHERE ts=? AND seen<=?",
+                               (start,time.time())).fetchone()
+            if exact is None:
+                return False
+            price,quote_source = exact
+            source = OPENING_TWAP_SOURCE if quote_source == QUOTE_SOURCE else LEGACY_OPENING_SOURCE
+            kind = "opening_twap"
+    observed = time.time()
     with db:
         if old is None or old[0]!=price or old[1]!=source:
             db.execute("INSERT INTO btc_target_revisions(start,seen,price,source,previous_price) VALUES(?,?,?,?,?)",
                        (start,observed,price,source,old[0] if old else None))
             db.execute("INSERT OR REPLACE INTO btc_targets VALUES(?,?,?,?)",(start,observed,price,source))
         db.execute("INSERT OR REPLACE INTO btc_target_meta VALUES(?,?,?,?)",(start,kind,start,observed))
-        db.execute("INSERT OR REPLACE INTO btc_target_status VALUES(1,?,?)",(observed,
-                   "Referencia confirmada por Gamma" if kind=="confirmed" else "TWAP exacto de apertura; esperando confirmación de Gamma"))
+        detail = {"confirmed":"Referencia confirmada por Gamma",
+                  "web_twap":"TWAP 60 s de apertura publicado en Polymarket",
+                  "opening_twap":"TWAP exacto de apertura; esperando confirmación de Gamma"}
+        db.execute("INSERT OR REPLACE INTO btc_target_status VALUES(1,?,?)",(observed,detail[kind]))
     return True
 
 
@@ -216,7 +249,7 @@ def collect(path, stop):
             if not refresh_target(db,start):
                 with db:
                     db.execute("INSERT OR REPLACE INTO btc_target_status VALUES(1,?,?)",
-                               (time.time(),"Esperando precio a superar del intervalo exacto; no se usa openPrice spot"))
+                               (time.time(),"Esperando que Polymarket publique el TWAP de apertura"))
             # Reconciliar también el intervalo anterior cuando Gamma publica su referencia.
             previous=start-300
             row=db.execute("SELECT source FROM btc_targets WHERE start=?",(previous,)).fetchone()

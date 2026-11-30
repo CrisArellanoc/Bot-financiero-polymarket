@@ -2075,7 +2075,9 @@
               ? " · " +
                 (btc.target.kind === "confirmed"
                   ? "Precio a superar confirmado por Gamma · "
-                  : "TWAP exacto de apertura, esperando Gamma · ") +
+                  : btc.target.kind === "web_twap"
+                    ? "TWAP de apertura publicado en Polymarket · "
+                    : "TWAP exacto de apertura, esperando Gamma · ") +
                 local(btc.target.seen)
               : " · Precio a superar pendiente de publicación."),
         )

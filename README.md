@@ -80,9 +80,9 @@ Un reinicio no repite consultas o apuestas de un mismo intervalo. Si se interrum
 
 ## Datos en vivo
 
-Gamma y CLOB se consultan para mercados, libros y resultados. El precio a superar se obtiene de `eventMetadata.priceToBeat` del evento Gamma cuyo slug coincide exactamente con el intervalo. Se contrasta de nuevo durante el mercado. Mientras Gamma no lo publique, se permite únicamente el TWAP de 60 segundos con timestamp exactamente igual a la apertura; se identifica como pendiente de confirmación. No se aproxima con otro tick ni con el primer precio posterior. Si falta, se muestra pendiente y el bot se abstiene.
+Gamma y CLOB se consultan para mercados, libros y resultados. Se prefiere `eventMetadata.priceToBeat` del evento exacto. Si Gamma aún no lo publica, se consulta el precio de apertura TWAP que usa la página de Polymarket, con símbolo BTC, variante de cinco minutos, inicio y cierre exactos, `twapEnabled=true` y `twapLookbackSeconds=60`. Se muestra su procedencia hasta que Gamma confirma el valor. Si esa consulta tampoco entrega un dato válido, se acepta únicamente el TWAP de Chainlink con timestamp exactamente igual a la apertura.
 
-Se corrigió el uso anterior de `openPrice` del endpoint web `crypto-price`: la comprobación directa mostró que puede diferir del `priceToBeat` de Gamma. Los valores antiguos de esa fuente no se muestran como referencias válidas. `btc_target_revisions` conserva los cambios de referencia y su fuente; la evidencia enviada al LLM permanece congelada. Si la referencia cambia durante la consulta, se rechaza el intento. La interfaz enlaza el mismo intervalo en Polymarket para verificar que se compara el mercado correcto. Los intervalos antiguos sin referencia corregida quedan pendientes, sin inventar historial.
+La consulta web sin parámetros TWAP devuelve una apertura spot que puede diferir del valor oficial. La serie spot de Coinbase se usa para la línea de BTC/USD y como señal para la inferencia. `btc_target_revisions` conserva revisiones y procedencia. Si cambia la referencia durante la consulta al modelo, se registra un rechazo. Cuando falta toda referencia del intervalo exacto, la entrada queda pendiente dentro de su plazo y fuera de él se registra el motivo. El monitor enlaza el mismo intervalo en Polymarket.
 
 ### BTC/USD spot de Coinbase Exchange
 

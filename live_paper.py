@@ -441,7 +441,7 @@ def snapshot(path, selected=None):
         yahoo_status = rows("SELECT at,detail FROM yahoo_status WHERE id=1")
         btc = dict(target=next(iter(rows("""SELECT t.seen,t.price,t.source,m.kind,m.reference_ts,m.checked_at
                     FROM btc_targets t LEFT JOIN btc_target_meta m USING(start)
-                    WHERE t.start=? AND t.source IN (?,?,?)""",(focus,*btc_reference.TARGET_SOURCES))),None),
+                    WHERE t.start=? AND t.source IN (?,?,?,?)""",(focus,*btc_reference.TARGET_SOURCES))),None),
                    quotes=rows("SELECT ts,seen,price,source FROM btc_twap_quotes WHERE ts>=? AND ts<? ORDER BY ts",(focus,focus+300)),
                    spot_quotes=rows("""SELECT ts,seen,price,? AS source FROM btc_spot_quotes
                        WHERE second>=? AND second<? ORDER BY second""",(coinbase_feed.SOURCE,focus,focus+300)),

@@ -51,7 +51,8 @@ class CoinbaseFeedTests(unittest.TestCase):
                 self.assertEqual([q["price"] for q in data["spot_quotes"]],[60001.25,60002])
                 self.assertTrue(all(q["source"]==coinbase.SOURCE for q in data["spot_quotes"]))
                 self.assertEqual(data["quotes"],[])
-                with patch("btc_reference.target",side_effect=ValueError("Aún pendiente")):
+                with patch("btc_reference.target",side_effect=ValueError("Aún pendiente")), \
+                     patch("btc_reference.web_twap_target",side_effect=ValueError("Aún pendiente")):
                     self.assertFalse(btc_reference.refresh_target(agent.db,3000))
                 self.assertIsNone(snapshot(path,3000)["btc"]["target"])
             finally:
