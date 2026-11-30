@@ -4,6 +4,7 @@ from http.client import HTTPException
 import json
 import math
 import ssl
+import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
@@ -11,6 +12,10 @@ from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_ope
 
 class RemoteModelError(ValueError):
     """Mensaje seguro para el registro del panel."""
+
+
+class RemoteModelTimeout(RemoteModelError):
+    """La consulta remota agotó su plazo."""
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -76,13 +81,13 @@ class _Endpoint:
             raise RemoteModelError(f"El servidor de inferencia respondió HTTP {status}") from None
         except (URLError, ssl.SSLCertVerificationError) as exc:
             if isinstance(getattr(exc, "reason", exc), TimeoutError):
-                raise RemoteModelError(f"El servidor agotó el tiempo de espera de {self.timeout:g} s") from None
+                raise RemoteModelTimeout(f"La API de inferencia agotó el plazo de {self.timeout:.2f} s") from None
             if isinstance(getattr(exc, "reason", exc), ssl.SSLCertVerificationError):
                 raise RemoteModelError("No se pudo verificar el certificado TLS: comprueba el nombre del "
                                        "servidor y la CA de confianza (MODEL_CA_FILE)") from None
             raise RemoteModelError("Servidor de inferencia inaccesible. Comprueba la red local o VPN y la URL") from None
         except TimeoutError:
-            raise RemoteModelError(f"El servidor agotó el tiempo de espera de {self.timeout:g} s") from None
+            raise RemoteModelTimeout(f"La API de inferencia agotó el plazo de {self.timeout:.2f} s") from None
         except (OSError, ValueError, HTTPException):
             raise RemoteModelError("Falló la conexión HTTPS con el servidor de inferencia") from None
         if len(raw) > 65536:
@@ -183,14 +188,20 @@ class RemoteSupervisor:
     def from_env(cls, settings):
         return cls(_Endpoint.from_settings(settings, "SUPERVISOR", require_model=False))
 
-    def explain(self, evidence):
+    def explain(self, evidence, timeout=None):
         from local_observer import INSTRUCTIONS, validate_note, note_schema
+        budget = min(self.endpoint.timeout,timeout) if timeout is not None else self.endpoint.timeout
+        deadline = time.monotonic()+budget
         if not self.endpoint.model:
-            model = self.endpoint.discover_model()
+            model = replace(self.endpoint,timeout=budget).discover_model()
             self.endpoint = replace(self.endpoint, model=model)
             self.name = model
+        remaining = deadline-time.monotonic()
+        if remaining <= 0:
+            raise RemoteModelTimeout("Se agotó el plazo del supervisor remoto")
+        endpoint = replace(self.endpoint,timeout=remaining)
         instruction = INSTRUCTIONS + ' Devuelve solo JSON con los campos "estado", "principal" y "secundario".'
-        note = self.endpoint.chat(instruction, evidence, note_schema(evidence))
+        note = endpoint.chat(instruction, evidence, note_schema(evidence))
         try:
             return validate_note(note, evidence)
         except (ValueError, KeyError, TypeError):

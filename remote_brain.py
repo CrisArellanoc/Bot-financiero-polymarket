@@ -5,7 +5,7 @@ import hashlib
 import math
 import time
 
-from remote_models import RemoteModelError, _Endpoint
+from remote_models import RemoteModelError, RemoteModelTimeout, _Endpoint
 
 
 REVISION = "llm-paper-v4"
@@ -132,20 +132,23 @@ class RemoteBrain:
     def from_env(cls, settings):
         return cls(_Endpoint.from_settings(settings,"SUPERVISOR",require_model=False))
 
+    def prepare_model(self, timeout):
+        if not self.endpoint.model:
+            endpoint = replace(self.endpoint,timeout=min(self.endpoint.timeout,timeout))
+            model = endpoint.discover_model()
+            self.endpoint = replace(self.endpoint,model=model)
+            self.name = model
+
     def decide(self, evidence, timeout=None):
         refs = evidence_refs(evidence)
         if timeout is not None and (type(timeout) not in (int,float) or not math.isfinite(timeout) or not 0 < timeout <= 240):
             raise RemoteModelError("Plazo de decisión remota inválido")
         budget = min(self.endpoint.timeout,timeout) if timeout is not None else self.endpoint.timeout
         deadline = time.monotonic()+budget
-        endpoint = replace(self.endpoint,timeout=budget)
-        if not self.endpoint.model:
-            model = endpoint.discover_model()
-            self.endpoint = replace(self.endpoint,model=model)
-            self.name = model
+        self.prepare_model(budget)
         remaining = deadline-time.monotonic()
         if remaining <= 0:
-            raise RemoteModelError("Se agotó el plazo de decisión remota")
+            raise RemoteModelTimeout("Se agotó el plazo de decisión remota")
         endpoint = replace(self.endpoint,timeout=remaining)
         exploration = evidence.get("modo") == "exploracion_paper"
         schema = decision_schema(refs)

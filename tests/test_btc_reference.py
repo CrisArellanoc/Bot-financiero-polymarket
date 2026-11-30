@@ -34,13 +34,16 @@ class ReferenceTests(unittest.TestCase):
                 stop=Mock()
                 stop.is_set.side_effect=[False,False,True]
                 with patch("btc_reference.time.time",return_value=3005), \
-                     patch("btc_reference.web_twap_target",side_effect=ValueError("no price")), \
-                     patch("btc_reference.target",side_effect=[ValueError("no price"),59960.]) as get:
+                     patch("btc_reference.web_twap_target",side_effect=[ValueError("no price"),59960.]) as get, \
+                     patch("btc_reference.target") as gamma:
                     btc.collect(path,stop)
+                gamma.assert_not_called()
                 self.assertEqual(get.call_count,2)
                 self.assertEqual(snapshot(path,3000)["btc"]["target"]["price"],59960.)
                 stop.is_set.side_effect=[False,True]
-                with patch("btc_reference.time.time",return_value=3006),patch("btc_reference.target",return_value=59962.) as get:
+                with agent.db:
+                    agent.db.execute("INSERT INTO btc_targets VALUES(2700,2750,60001,?)",(btc.GAMMA_SOURCE,))
+                with patch("btc_reference.time.time",return_value=3016),patch("btc_reference.target",return_value=59962.) as get:
                     btc.collect(path,stop)
                     self.assertEqual(get.call_count,1)
                 self.assertEqual(snapshot(path,3000)["btc"]["target"]["price"],59962.)

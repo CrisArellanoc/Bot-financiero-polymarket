@@ -3,6 +3,7 @@ from pathlib import Path
 from unittest.mock import Mock,patch
 from remote_paper import RemoteAgent, opening_messages, opening_spot_changes
 from live_paper import snapshot
+from remote_models import RemoteModelTimeout
 import paper_audit as audit
 import btc_reference as btc
 
@@ -134,6 +135,27 @@ class RemotePaperTests(unittest.TestCase):
   with patch('live_paper.time.time',return_value=3002) as self.clock:self.agent.decide(3000)
   self.assertEqual(snapshot(self.path)['bet_attempts'][0]['status'],'rejected')
   self.assertEqual(self.agent.ledger.cash,100)
+
+ def test_timeout_closes_the_attempt_and_keeps_its_real_timestamp(self):
+  def time_out(evidence,timeout):
+   self.assertEqual(timeout,13)
+   self.clock.return_value=3015
+   raise RemoteModelTimeout("La API de inferencia agotó el plazo de 13.00 s")
+  self.brain.decide.side_effect=time_out
+  with patch('live_paper.time.time',return_value=3002) as self.clock:
+   self.agent.decide(3000)
+   self.agent.decide(3000)
+   state=snapshot(self.path,3000)
+  self.brain.decide.assert_called_once()
+  decision=state['brain']['decision']
+  self.assertEqual((decision['status'],decision['requested_at'],decision['completed_at']),('timeout',3002,3015))
+  self.assertIsNone(decision['ready'])
+  self.assertIsNone(decision['action'])
+  self.assertEqual(state['brain']['attempt']['status'],'rejected')
+  self.assertIn('plazo',state['brain']['attempt']['reason'])
+  self.assertEqual(state['summary']['orders'],0)
+  self.assertTrue(any(event['message']=='Se agotó el tiempo del LLM' for event in state['trace']))
+  self.assertTrue(audit.export(self.path,3000)['receipts_verified'])
  def test_unpublished_target_waits_then_rejects(self):
   with self.db:self.db.execute('DELETE FROM btc_targets')
   with patch('live_paper.time.time',return_value=3002):self.agent.decide(3000)

@@ -413,8 +413,14 @@ def snapshot(path, selected=None):
         portfolio["daily_loss_budget"] = float(LIMITS.max_daily_loss_budget)
         portfolio.update(stake_fraction=.03,next_stake=float(((number(str(summary["cash"]))+exposure)*number(".03")).quantize(number(".01"),rounding="ROUND_DOWN")))
         brain_status = rows("SELECT at,state,detail,model FROM brain_status WHERE id=1")
-        brain_decision = rows("SELECT start,ready,p_up,action,rationale,model,status,detail FROM brain_decisions WHERE start=?",(focus,))
-        brain = dict(status=next(iter(brain_status),None),decision=next(iter(brain_decision),None)) if brain_status else None
+        brain = None
+        if brain_status:
+            brain_decision = rows("""SELECT start,ready,p_up,action,rationale,model,status,detail,requested_at,completed_at
+                FROM brain_decisions WHERE start=?""",(focus,))
+            brain_attempt = rows("SELECT status,reason FROM bet_attempts WHERE start=?",(focus,))
+            brain = dict(status=brain_status[0],decision=next(iter(brain_decision),None),
+                         attempt=next(iter(brain_attempt),None),
+                         accepting=focus==current and time.time()<=focus+LIMITS.entry_deadline_seconds)
         attempts = rows("SELECT b.*,o.pnl AS settled_pnl,o.payout AS settled_payout,d.rationale FROM bet_attempts b LEFT JOIN brain_decisions d ON d.start=b.start LEFT JOIN orders o ON o.market_id=('btc-updown-5m-'||b.start) ORDER BY b.id DESC LIMIT 200")
         models = rows("SELECT n,ready,report FROM models ORDER BY n DESC LIMIT 1")
         if models:
@@ -569,6 +575,7 @@ def check_remote(config):
     from remote_brain import RemoteBrain
     ok = True
     for name, client in (("Laya",RemoteLaya),("Supervisor",RemoteSupervisor),("Cerebro LLM",RemoteBrain)):
+        started = time.monotonic()
         try:
             connection = client.from_env(config)
             if name == "Laya":
@@ -577,7 +584,7 @@ def check_remote(config):
                 connection.explain({"modo":"prueba","mensajes":[{"ref":"E0","hecho":"Prueba de conexión del monitor."}]})
             else:
                 connection.decide({"modo":"prueba sin operación","mensajes":[{"ref":"E0","hecho":"No hay datos de mercado; se debe abstener."}]},timeout=15)
-            print(f"{name}: conexión e inferencia verificadas")
+            print(f"{name}: conexión e inferencia verificadas en {time.monotonic()-started:.2f} s")
         except RemoteModelError as exc:
             ok = False
             print(f"{name}: {exc}")
@@ -601,6 +608,7 @@ def serve(args, config):
         try:
             supervisor = RemoteSupervisor.from_env(config)
             Thread(target=local_observer.observe, args=(args.db, "Remoto · "+supervisor.name, stop, supervisor),
+                   kwargs={"opening_deadline": LIMITS.entry_deadline_seconds if brain else 0},
                    daemon=True).start()
         except RemoteModelError as exc:
             local_observer.status(agent.db, "Supervisor remoto", str(exc))

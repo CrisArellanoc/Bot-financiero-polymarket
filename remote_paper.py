@@ -12,6 +12,7 @@ import service_status
 import btc_reference
 import coinbase_feed
 from remote_brain import PROMPT_VERSION, exploration_version, PROBABILITY_VERSION
+from remote_models import RemoteModelError, RemoteModelTimeout
 
 
 def spot_changes(history, timestamp, price):
@@ -60,6 +61,7 @@ class RemoteAgent(live.Agent):
             if self.db.execute("SELECT exploration FROM paper_mode WHERE id=1").fetchone()[0] != exploration:
                 raise ValueError("La cartera pertenece a otro modo de simulación")
         self.brain = brain
+        self.next_model_discovery = 0
         self.status("waiting" if brain else "unconfigured",
                     "Esperando apertura" if brain else "Configura la API del profesor")
         # Un reinicio no repite una consulta ni una compra pendiente.
@@ -92,7 +94,8 @@ class RemoteAgent(live.Agent):
         if self.db.execute("SELECT 1 FROM bet_attempts WHERE start=?",(start,)).fetchone():
             return
         now = time.time()
-        if start <= now < start+12 and self.brain:
+        deadline = start+live.LIMITS.entry_deadline_seconds
+        if start <= now < deadline-3 and self.brain:
             # La referencia se publica al abrir. Esperar su llegada evita rechazar
             # por una carrera entre el hilo de datos y el corte de apertura.
             target_ready = self.db.execute("SELECT 1 FROM btc_targets WHERE start=? AND seen<=? AND source IN (?,?,?,?)",(start,now,*btc_reference.TARGET_SOURCES)).fetchone()
@@ -105,7 +108,7 @@ class RemoteAgent(live.Agent):
                 VALUES(?,?,'pending','Preparando evidencia de apertura',?,?,?)""",
                             (start,now,str(capital),str(stake),self.brain.name if self.brain else "Sin configurar"))
         try:
-            if not start <= now <= start+live.LIMITS.entry_deadline_seconds:
+            if not start <= now <= deadline:
                 raise ValueError("Apertura perdida; no se apuesta fuera de los primeros 15 segundos")
             if self.db.execute("SELECT 1 FROM forecasts WHERE start=?",(start,)).fetchone():
                 raise ValueError("El intervalo ya fue procesado; no se sustituye su decisión")
@@ -150,9 +153,10 @@ class RemoteAgent(live.Agent):
                 self.db.execute("INSERT INTO forecasts(start,x,seen,version,eligible) VALUES(?,?,?,'LLM pendiente',0)",
                                 (start,live.dump(x),available))
                 self.db.execute("""INSERT INTO brain_decisions(start,ready,action,model,status,detail,evidence,evidence_hash)
-                    VALUES(?,?,NULL,?,'pending','Consultando API',?,?)""",
-                                (start,now,self.brain.name,audit.canonical(evidence),hashed))
-                self.db.execute("UPDATE bet_attempts SET evidence_hash=? WHERE start=?",(hashed,start))
+                    VALUES(?,NULL,NULL,?,'pending','Consultando API',?,?)""",
+                                (start,self.brain.name,audit.canonical(evidence),hashed))
+                self.db.execute("UPDATE bet_attempts SET evidence_hash=?,reason='Consultando API del profesor' WHERE start=?",
+                                (hashed,start))
                 self.db.execute("UPDATE brain_decisions SET requested_at=?,prompt_version=? WHERE start=?",
                                 (requested_at,version,start))
                 audit.append(self.db,start,"brain_request",dict(evidence=evidence,evidence_hash=hashed,
@@ -160,7 +164,10 @@ class RemoteAgent(live.Agent):
                 self.emit(start,"Libro","LLM","Evidencia de apertura enviada al servidor",evidence_hash=hashed,datos=evidence)
             self.status("busy","LLM remoto analizando la apertura")
             service_status.teacher(self.db,"brain","busy")
-            answer = self.brain.decide(evidence,timeout=max(.1,start+15-time.time()))
+            remaining = deadline-time.time()
+            if remaining <= 0:
+                raise RemoteModelTimeout("Se agotó el plazo de decisión remota")
+            answer = self.brain.decide(evidence,timeout=remaining)
             ready = time.time()
             response_hash = audit.digest(answer)
             with self.db:
@@ -179,7 +186,7 @@ class RemoteAgent(live.Agent):
                           justificacion=answer["reason"],refs=answer["refs"],decision_hash=response_hash)
             service_status.teacher(self.db,"brain","ok",True)
             self.status("ok","Respuesta del LLM recibida; se validan límites de simulación")
-            if ready > start+15:
+            if ready > deadline:
                 raise ValueError("Respuesta del LLM posterior a la ventana de entrada; no se apuesta")
             if answer["action"] == "abstain":
                 self.finish(start,"abstained","Abstención del LLM: "+answer["reason"])
@@ -222,16 +229,19 @@ class RemoteAgent(live.Agent):
                 self.finish(start,"rejected",result["reason"],outcome=side)
         except live.API_ERRORS as exc:
             reason = str(exc)
+            state = "timeout" if isinstance(exc,TimeoutError | RemoteModelTimeout) else "error"
             with self.db:
-                failed_at=time.time()
-                pending_call=self.db.execute("SELECT 1 FROM brain_decisions WHERE start=? AND requested_at IS NOT NULL AND completed_at IS NULL",(start,)).fetchone()
-                if pending_call:
+                failed_at = time.time()
+                failed_call = self.db.execute("""UPDATE brain_decisions
+                    SET completed_at=?,response_valid=0,status=?,detail=?,model=?
+                    WHERE start=? AND status='pending' AND requested_at IS NOT NULL""",
+                    (failed_at,state,reason,self.brain.name if self.brain else None,start)).rowcount
+                if failed_call:
                     audit.append(self.db,start,"brain_failure",dict(completed_at=failed_at,response_valid=False,reason=reason))
-                self.db.execute("""UPDATE brain_decisions SET completed_at=?,response_valid=0
-                    WHERE start=? AND requested_at IS NOT NULL AND completed_at IS NULL""",(failed_at,start))
+                    message = "Se agotó el tiempo del LLM" if state=="timeout" else "Falló la consulta al LLM"
+                    self.emit(start,"LLM","Monitor",message,estado=state,motivo=reason)
                 self.db.execute("INSERT OR IGNORE INTO forecasts(start,decision) VALUES(?,?)",(start,reason))
-                self.db.execute("UPDATE brain_decisions SET status=CASE WHEN status='pending' THEN 'error' ELSE status END,detail=? WHERE start=?",(reason,start))
-            if self.db.execute("SELECT status FROM brain_decisions WHERE start=?",(start,)).fetchone() == ("error",):
+            if failed_call:
                 self.status("error",reason)
                 service_status.teacher(self.db,"brain","error")
             decision = self.db.execute("SELECT rationale FROM brain_decisions WHERE start=?",(start,)).fetchone()
@@ -242,6 +252,15 @@ class RemoteAgent(live.Agent):
     def step(self):
         start = super().step()
         now = time.time()
+        if (self.brain and not self.brain.endpoint.model and now >= self.next_model_discovery
+                and start+live.LIMITS.entry_deadline_seconds < now < start+295):
+            self.next_model_discovery = now+60
+            try:
+                self.brain.prepare_model(timeout=3)
+            except RemoteModelError:
+                # La consulta de apertura aún puede resolver el catálogo si la conexión vuelve.
+                pass
+            now = time.time()
         if self.brain and start+20 <= now < start+285 and now >= getattr(self,"next_review",0):
             position = self.db.execute("SELECT outcome,shares,cost FROM orders WHERE market_id=? AND settled_at IS NULL",(live.slug(start),)).fetchone()
             if position:

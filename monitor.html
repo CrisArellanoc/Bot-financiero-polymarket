@@ -2517,6 +2517,56 @@
         const seconds = Math.max(0, Math.min(300, Math.ceil(timerEnd - Date.now()/1000)))
         set("windowTimer", String(Math.floor(seconds/60)).padStart(2,"0")+":"+String(seconds%60).padStart(2,"0"))
       }
+      function remoteDecisionView({ status, decision, attempt, accepting }) {
+        const model = decision?.model ?? (accepting ? status?.model : null)
+        const origin = model && status?.state !== "unconfigured" ? "Modelo remoto · " + model : "API del profesor"
+        if (decision?.action) {
+          const completed = decision.completed_at ?? decision.ready
+          return {
+            origin,
+            signal: decision.action.toLowerCase() === "abstain" ? "Abstención" : decision.action,
+            rationale: decision.rationale ?? "Respuesta validada para este intervalo.",
+            timing: completed != null ? "Respuesta validada · " + local(completed) : "Respuesta validada",
+          }
+        }
+        if (decision?.status === "timeout" || decision?.status === "error") {
+          const timeout = decision.status === "timeout" || /agot[oó].*(?:plazo|tiempo de espera)/i.test(decision.detail ?? "")
+          const elapsed = decision.completed_at != null && decision.requested_at != null
+            ? decision.completed_at - decision.requested_at
+            : null
+          return {
+            origin,
+            signal: timeout ? "Tiempo de espera agotado" : "Consulta fallida",
+            rationale: "La consulta terminó sin una decisión válida. No se hizo una apuesta simulada.",
+            timing: decision.completed_at != null
+              ? "Consulta finalizada · " + local(decision.completed_at) + (elapsed != null ? " · " + elapsed.toFixed(2) + " s" : "")
+              : "Consulta finalizada",
+          }
+        }
+        if (decision?.status === "pending") {
+          return {
+            origin,
+            signal: accepting ? "Consultando al LLM" : "Plazo de apertura cerrado",
+            rationale: accepting ? "La solicitud ya se envió al servidor." : "La consulta aún no tiene una respuesta registrada.",
+            timing: decision.requested_at != null ? "Solicitud enviada · " + local(decision.requested_at) : "",
+          }
+        }
+        if (attempt || !accepting || status?.state === "unconfigured") {
+          return {
+            origin,
+            signal: "Sin consulta al LLM",
+            rationale: "No se envió una consulta para este intervalo.",
+            timing: "",
+          }
+        }
+        return {
+          origin,
+          signal: "Preparando la consulta",
+          rationale: "El bot verifica los datos de apertura antes de consultar al LLM.",
+          timing: status?.state === "waiting" ? status.detail : "",
+        }
+      }
+
       function render(s) {
         const asks = new Map((s.contract_quotes || []).map(q => [q.side,q.ask]))
         set("contractAsks", ["Up","Down"].map(side => side+" "+(asks.get(side)==null ? "—" : (100*asks.get(side)).toFixed(1)+"¢")).join(" · "))
@@ -2615,8 +2665,7 @@
         el("health").className = stale || h?.detail.startsWith("Lectura pendiente") ? "bad" : ""
         betPanel.update(s)
         const a = s.summary,
-          f = s.forecast,
-          brain = s.brain?.decision
+          f = s.forecast
         set("cash", money(a.cash))
         set("pnl", money(a.pnl))
         set("orders", a.orders)
@@ -2646,24 +2695,13 @@
         set("origin", f?.version ? "Origen · " + f.version : "")
         set("winner", f?.winner ? "Resolución oficial · " + f.winner : "")
         if (s.brain) {
-          const action = brain?.action
-          set(
-            "signal",
-            action === "abstain" || action === "Abstain"
-              ? "Abstención"
-              : (action ?? "Esperando al LLM"),
-          )
-          set(
-            "brainRationale",
-            brain?.rationale ?? "Esperando una respuesta del servidor para este intervalo.",
-          )
-          set(
-            "brainStatus",
-            (s.brain.status?.detail ?? "Preparando consulta") +
-              (brain?.ready ? " · Respuesta " + local(brain.ready) : ""),
-          )
-          set("origin", brain?.model ? "Modelo remoto · " + brain.model : "API del profesor")
-          set("decision", f?.decision ?? brain?.detail ?? "Sin ejecución confirmada")
+          const view = remoteDecisionView(s.brain)
+          set("signal", view.signal)
+          set("brainRationale", view.rationale)
+          set("brainStatus", view.timing)
+          set("origin", view.origin)
+          set("decision", s.brain.attempt?.reason ?? f?.decision ?? s.brain.decision?.detail ??
+            (s.brain.status?.state === "unconfigured" ? s.brain.status.detail : "Sin ejecución confirmada"))
         }
         const yahoo = s.yahoo
         set(

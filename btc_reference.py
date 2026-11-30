@@ -206,28 +206,30 @@ def web_twap_target(start):
     return float(price)
 
 
-def refresh_target(db,start):
+def refresh_target(db,start,*,opening=False):
     old = db.execute("SELECT price,source FROM btc_targets WHERE start=?",(start,)).fetchone()
-    try:
-        price = target(start)
-        source,kind = GAMMA_SOURCE,"confirmed"
-    except (OSError,ValueError,TypeError,KeyError):
-        if old and old[1] == GAMMA_SOURCE:
-            return True
+    if opening and old and old[1] in (GAMMA_SOURCE,WEB_TWAP_SOURCE):
+        return True
+    web = (web_twap_target,WEB_TWAP_SOURCE,"web_twap")
+    # Gamma suele confirmar después de cerrar, fuera del plazo del LLM.
+    sources = (web,) if opening else ((target,GAMMA_SOURCE,"confirmed"),web)
+    for fetch,source,kind in sources:
         try:
-            price = web_twap_target(start)
-            source,kind = WEB_TWAP_SOURCE,"web_twap"
+            price = fetch(start)
         except (OSError,ValueError,TypeError,KeyError):
-            if old and old[1] == WEB_TWAP_SOURCE:
+            if old and old[1] == source:
                 return True
-            # Como alternativa se acepta el TWAP exacto de PolyBolt o del antiguo RTDS.
-            exact = db.execute("SELECT price,source FROM btc_twap_quotes WHERE ts=? AND seen<=?",
-                               (start,time.time())).fetchone()
-            if exact is None:
-                return False
-            price,quote_source = exact
-            source = OPENING_TWAP_SOURCE if quote_source == QUOTE_SOURCE else LEGACY_OPENING_SOURCE
-            kind = "opening_twap"
+            continue
+        break
+    else:
+        # Como alternativa se acepta el TWAP exacto de PolyBolt o del antiguo RTDS.
+        exact = db.execute("SELECT price,source FROM btc_twap_quotes WHERE ts=? AND seen<=?",
+                           (start,time.time())).fetchone()
+        if exact is None:
+            return False
+        price,quote_source = exact
+        source = OPENING_TWAP_SOURCE if quote_source == QUOTE_SOURCE else LEGACY_OPENING_SOURCE
+        kind = "opening_twap"
     observed = time.time()
     with db:
         if old is None or old[0]!=price or old[1]!=source:
@@ -245,8 +247,12 @@ def refresh_target(db,start):
 def collect(path, stop):
     with closing(sqlite3.connect(path,timeout=10)) as db:
         while not stop.is_set():
-            start = int(time.time())//300*300
-            if not refresh_target(db,start):
+            now = time.time()
+            start = int(now)//300*300
+            if now-start >= 285:
+                stop.wait(start+300-now)
+                continue
+            if not refresh_target(db,start,opening=now-start<15):
                 with db:
                     db.execute("INSERT OR REPLACE INTO btc_target_status VALUES(1,?,?)",
                                (time.time(),"Esperando que Polymarket publique el TWAP de apertura"))
@@ -257,4 +263,4 @@ def collect(path, stop):
             if 15 <= phase < 285 and (not row or row[0]!=GAMMA_SOURCE):
                 refresh_target(db,previous)
             phase=time.time()%300
-            stop.wait(min(2 if phase<15 else 15,300-phase))
+            stop.wait(min(1 if phase<15 else 15,300-phase))

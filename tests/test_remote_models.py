@@ -91,7 +91,7 @@ class RemoteClientsTests(unittest.TestCase):
         with patch.object(remote,"build_opener") as mocked:
             for exc in (TimeoutError("private error"),URLError(TimeoutError("private error"))):
                 mocked.return_value.open.side_effect=exc
-                with self.assertRaisesRegex(remote.RemoteModelError,"120 s") as error:
+                with self.assertRaisesRegex(remote.RemoteModelTimeout,r"120\.00 s") as error:
                     client.predict(self.values)
                 self.assertNotIn("private",str(error.exception))
                 self.assertEqual(mocked.return_value.open.call_args.kwargs["timeout"],120)

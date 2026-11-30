@@ -124,3 +124,14 @@ class RemoteBrainTests(unittest.TestCase):
              self.assertRaisesRegex(remote.RemoteModelError,"plazo"):
             client.decide(self.evidence,timeout=10)
         api.assert_not_called()
+
+    def test_a_model_discovered_early_does_not_consume_the_opening_budget(self):
+        client = brain.RemoteBrain.from_env({**self.settings,"SUPERVISOR_MODEL":""})
+        with patch.object(remote._Endpoint,"discover_model",autospec=True,return_value="discovered") as discover, \
+             patch.object(remote._Endpoint,"chat",autospec=True,return_value=self.decision) as chat, \
+             patch("remote_brain.time.monotonic",side_effect=[100,100]):
+            client.prepare_model(timeout=3)
+            self.assertEqual(client.decide(self.evidence,timeout=11),self.decision)
+        discover.assert_called_once()
+        self.assertEqual(discover.call_args.args[0].timeout,3)
+        self.assertEqual(chat.call_args.args[0].timeout,11)

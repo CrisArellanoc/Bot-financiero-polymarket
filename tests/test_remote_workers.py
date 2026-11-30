@@ -65,6 +65,35 @@ class RemoteWorkerTests(unittest.TestCase):
         with patch("builtins.print"):
             self.assertEqual(check_remote({}),1)
 
+    def test_remote_supervision_waits_until_the_opening_request_has_priority(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "paper.sqlite"
+            agent = Agent(path)
+            try:
+                supervisor = Mock()
+                supervisor.name = "Verificador"
+                supervisor.explain.return_value = "observacion", "Control recibido."
+                stop = Mock()
+                with patch("local_observer.time.time", return_value=3290) as clock:
+                    def next_check(delay):
+                        phase = clock.return_value
+                        if phase == 3290 and delay:
+                            supervisor.explain.assert_not_called()
+                            clock.return_value = 3304
+                        elif phase == 3304:
+                            supervisor.explain.assert_not_called()
+                            clock.return_value = 3320
+                        elif phase == 3320 and delay:
+                            return True
+                        return False
+                    stop.wait.side_effect = next_check
+                    observe(path, "Remoto", stop, supervisor, opening_deadline=15)
+                supervisor.explain.assert_called_once()
+                self.assertEqual(supervisor.explain.call_args.kwargs,{"timeout":275})
+                self.assertEqual(snapshot(path,3000)["notes"][0]["at"],3320)
+            finally:
+                agent.ledger.close()
+
     def test_market_error_and_recovery_preserve_the_last_success_time(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/"paper.sqlite"

@@ -134,7 +134,7 @@ def next_evidence(db, now):
     return start, through, evidence
 
 
-def observe(path, model, stop, remote=None):
+def observe(path, model, stop, remote=None, *, opening_deadline=0):
     with closing(sqlite3.connect(path, timeout=10)) as db:
         status(db, model, "Esperando actividad")
         if remote:
@@ -151,12 +151,21 @@ def observe(path, model, stop, remote=None):
                 if not pending:
                     delay = 4
                     continue
+                remote_options = {}
+                if remote and opening_deadline:
+                    phase = time.time()%300
+                    # El mismo chat atiende al cerebro. Dejar libre la apertura
+                    # y acotar el informe anterior al cambio de intervalo.
+                    if phase <= opening_deadline or phase >= 285:
+                        delay = 4
+                        continue
+                    remote_options["timeout"] = 295-phase
                 start, through, evidence = pending
                 status(db, model, "Analizando intervalo", "busy")
                 if remote:
                     service_status.teacher(db,"supervisor","busy")
                 if remote:
-                    level, summary = remote.explain(evidence)
+                    level, summary = remote.explain(evidence, **remote_options)
                     model = "Remoto · " + remote.name
                 else:
                     level, summary = explain(model, evidence)

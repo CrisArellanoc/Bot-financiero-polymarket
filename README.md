@@ -26,18 +26,18 @@ if (!(Test-Path -LiteralPath .env)) { Copy-Item .env.example .env }
 notepad .env
 ```
 
-El cerebro reutiliza `SUPERVISOR_API_URL`, `SUPERVISOR_MODEL` y `SUPERVISOR_API_KEY`, o la clave común `MODEL_API_KEY`. No necesita una clave nueva. `SUPERVISOR_API_URL` apunta a la ruta HTTPS completa de chat completions del servidor. `SUPERVISOR_MODEL` vacío descubre el identificador en `/v1/models`. Las llamadas del cerebro y del supervisor son independientes.
+El cerebro reutiliza `SUPERVISOR_API_URL`, `SUPERVISOR_MODEL` y `SUPERVISOR_API_KEY`, o la clave común `MODEL_API_KEY`. `SUPERVISOR_API_URL` apunta a la ruta HTTPS completa de chat completions del servidor. Si `SUPERVISOR_MODEL` está vacío, el cerebro busca el identificador en `/v1/models` entre aperturas cuando hay tiempo. El supervisor programa sus informes fuera de los 15 segundos reservados para decidir.
 
-Laya usa `LAYA_API_URL`, `LAYA_API_FORMAT=workspace` y la clave común o `LAYA_API_KEY`. Es un observador remoto adicional; no sustituye la decisión del LLM ni los límites de la cartera. Se conserva el supervisor remoto para revisar los eventos. `--verificar-conexion` prueba las tres funciones con datos de ejemplo sin apostar.
+Laya usa `LAYA_API_URL`, `LAYA_API_FORMAT=workspace` y la clave común o `LAYA_API_KEY`. Es un observador remoto adicional; no sustituye la decisión del LLM ni los límites de la cartera. Se conserva el supervisor remoto para revisar los eventos. `--verificar-conexion` prueba las tres funciones con datos de ejemplo sin apostar y muestra cuánto tarda cada respuesta válida.
 
 Conéctate a la red del profesor o a una VPN autorizada. El cliente verifica TLS y no reenvía claves en redirecciones. Si el servidor tiene una CA privada, configura `MODEL_CA_FILE` con la ruta al certificado PEM público de confianza entregado por su administrador. Las claves no se muestran en el panel, la auditoría ni los registros. `.env`, `data/`, `models/` y `.venv/` están excluidos de Git. Nunca pongas claves de Polymarket o billeteras en las variables del profesor.
 
 ## Decisión y ejecución simulada
 
-1. Se reciben el libro del mercado próximo, el precio a superar oficial y el spot BTC/USD de Coinbase Exchange. Al abrir se conservan entradas disponibles antes del corte y la referencia publicada al inicio. Si la referencia aún no llegó se espera dentro del plazo inicial.
+1. Se reciben el libro del mercado próximo, el precio a superar oficial y el spot BTC/USD de Coinbase Exchange. Al abrir se conservan las entradas previas al corte y se consulta directamente el TWAP que publica la página de Polymarket. Si la referencia aún no llegó se espera dentro del plazo inicial. Gamma se consulta después para confirmar el valor.
 2. Se envían al LLM los indicadores del libro, el spot de Coinbase, la referencia, el presupuesto y hasta ocho resultados oficiales previos. Los datos congelados y su hash se guardan antes de llamar a la API.
 3. El LLM responde JSON con acción, puntuación Up, justificación breve y referencias de evidencia. La respuesta se valida incluso si el servidor ignora el esquema. No se publica razonamiento interno. Su puntuación es subjetiva y no calibrada; el historial como contexto no cambia sus pesos ni constituye entrenamiento.
-4. Up/Down pasa a controles deterministas: ventana inicial de 15 segundos, estado y reglas del mercado, antigüedad del libro hasta 12 segundos, spread hasta 0.05, liquidez, mínimo de participaciones y margen estimado después de comisiones de 0.03 por participación. Una respuesta tardía, inválida o ausente produce rechazo. Abstenerse es una decisión válida.
+4. Up/Down pasa a controles deterministas: ventana inicial de 15 segundos, estado y reglas del mercado, antigüedad del libro hasta 12 segundos, spread hasta 0.05, liquidez, mínimo de participaciones y margen estimado después de comisiones de 0.03 por participación. Una respuesta tardía, inválida o ausente produce rechazo. El panel muestra el fallo en ese intervalo y la pestaña lateral conserva su motivo. Abstenerse es una decisión válida.
 5. Solo una compra simulada por mercado se registra con efectivo reservado. La liquidación espera un resultado oficial final de Gamma. Se registran costo, pago y ganancia o pérdida neta y se incorpora el resultado al contexto de consultas posteriores.
 
 La simulación es experimental. Usar un LLM como cerebro no demuestra ventaja predictiva ni rentabilidad. Las operaciones se registran como simulación. El cliente usa lectura pública de Coinbase para BTC/USD y de Polymarket para mercados, libros y resolución.
