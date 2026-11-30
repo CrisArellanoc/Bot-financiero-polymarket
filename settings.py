@@ -1,4 +1,4 @@
-"""Configuración de los modelos remotos mediante valores literales en .env."""
+"""Configuración del bot mediante valores literales en .env."""
 
 import os
 from pathlib import Path
@@ -6,8 +6,12 @@ import re
 
 
 DEFAULT_ENV = Path(__file__).with_name(".env")
-MODEL_SETTINGS = frozenset({
+BOT_SETTINGS = frozenset({
     "MODEL_API_KEY",
+    "POLYMARKET_CLOB_API_KEY",
+    "POLYMARKET_CLOB_API_SECRET",
+    "POLYMARKET_CLOB_API_PASSPHRASE",
+    "CHAINLINK_API_KEY",
     "MODEL_CA_FILE",
     "SUPERVISOR_API_URL",
     "SUPERVISOR_API_KEY",
@@ -41,7 +45,7 @@ def load_settings(path=None, environ=None):
         if not assignment:
             raise ValueError(f"Revisa el formato de .env en la línea {lineno}.")
         name, value = assignment.groups()
-        if name not in MODEL_SETTINGS:
+        if name not in BOT_SETTINGS:
             continue
         if name in values:
             raise ValueError(f"Opción duplicada en .env, línea {lineno}.")
@@ -52,5 +56,5 @@ def load_settings(path=None, environ=None):
             value = quoted[2]
         values[name] = value
 
-    values.update({key: env[key] for key in MODEL_SETTINGS if key in env})
+    values.update({key: env[key] for key in BOT_SETTINGS if key in env})
     return values

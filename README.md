@@ -40,7 +40,7 @@ Conéctate a la red del profesor o a una VPN autorizada. El cliente verifica TLS
 4. Up/Down pasa a controles deterministas: ventana inicial de 15 segundos, estado y reglas del mercado, antigüedad del libro hasta 12 segundos, spread hasta 0.05, liquidez, mínimo de participaciones y margen estimado después de comisiones de 0.03 por participación. Una respuesta tardía, inválida o ausente produce rechazo. Abstenerse es una decisión válida.
 5. Solo una compra simulada por mercado se registra con efectivo reservado. La liquidación espera un resultado oficial final de Gamma. Se registran costo, pago y ganancia o pérdida neta y se incorpora el resultado al contexto de consultas posteriores.
 
-La simulación es experimental. Usar un LLM como cerebro no demuestra ventaja predictiva ni rentabilidad. No hay órdenes reales ni conexión autenticada de trading. La API de Polymarket se usa para lectura pública.
+La simulación es experimental. Usar un LLM como cerebro no demuestra ventaja predictiva ni rentabilidad. Las operaciones se registran como simulación. El cliente usa lectura pública para mercados y libros, y autentica la lectura de BTC/USD en PolyBolt.
 
 ### Lectura de las señales Up y Down
 
@@ -84,9 +84,20 @@ Gamma y CLOB se consultan para mercados, libros y resultados. El precio a supera
 
 Se corrigió el uso anterior de `openPrice` del endpoint web `crypto-price`: la comprobación directa mostró que puede diferir del `priceToBeat` de Gamma. Los valores antiguos de esa fuente no se muestran como referencias válidas. `btc_target_revisions` conserva los cambios de referencia y su fuente; la evidencia enviada al LLM permanece congelada. Si la referencia cambia durante la consulta, se rechaza el intento. La interfaz enlaza el mismo intervalo en Polymarket para verificar que se compara el mercado correcto. Los intervalos antiguos sin referencia corregida quedan pendientes, sin inventar historial.
 
-El TWAP usa `wss://ws-live-data.polymarket.com`, tema `crypto_prices_twap_sixty`, filtro compacto `{"symbol":"btc/usd"}` y ventana de 60 segundos. Se validan símbolo, tiempos, precisión E18 y frescura. Una conexión recibe actualizaciones, envía latidos cada cinco segundos y reconecta con esperas hasta 30 segundos. La gráfica consulta cada dos segundos. Si falla, informa y deja huecos; no cambia a Yahoo.
+### BTC/USD en PolyBolt
 
-RTDS público se verificó en esta etapa, pero Polymarket ha anunciado su [migración a PolyBolt](https://docs.polymarket.com/migrate/rtds-to-polybolt.md), que requiere autenticación adicional. Los datos de Yahoo y sus modelos quedan como investigación previa y no se descargan ni ejecutan en el arranque operativo actual.
+Polymarket trasladó los precios en vivo del canal RTDS al [WebSocket autenticado PolyBolt](https://docs.polymarket.com/api-reference/live-data/overview). El bot solicita BTC/USD al canal `price.crypto.twap` con proveedor Chainlink y ventana de 60 segundos. Para conectar el flujo, añade estas cuatro variables al `.env` privado y reinicia el proceso.
+
+| Variable | Valor |
+| --- | --- |
+| `POLYMARKET_CLOB_API_KEY` | API key de CLOB de Polymarket |
+| `POLYMARKET_CLOB_API_SECRET` | Secret de esas credenciales |
+| `POLYMARKET_CLOB_API_PASSPHRASE` | Passphrase de esas credenciales |
+| `CHAINLINK_API_KEY` | Campo **Username** de las credenciales de Chainlink Data Streams |
+
+El cliente envía estas credenciales al host de PolyBolt mediante TLS con destino fijo. El servidor autentica primero la conexión y luego recibe la suscripción. El bot valida símbolo, proveedor, ventana y frescura. En PolyBolt el campo `full_accuracy_value` ya es un decimal en USD. Se conservan las cotizaciones RTDS legítimas del historial existente.
+
+Gamma y el libro público siguen disponibles sin credenciales. Si falta acceso al flujo BTC, el panel indica la causa y muestra la gráfica pública del contrato Up cuando hay datos. Para abrir una posición el agente exige un TWAP reciente y una referencia válida. Los datos de Yahoo y sus modelos son investigaciones anteriores.
 
 ## Investigación anterior
 

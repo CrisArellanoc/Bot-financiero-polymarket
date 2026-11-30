@@ -780,7 +780,7 @@
             role="img"
             aria-label="BTC en dólares, precio a superar de Polymarket y cierre estimado por el MLP"
           ></svg>
-          <div class="legend">
+          <div id="btcLegend" class="legend">
             <small><i style="background: #a5afbc"></i>Precio a superar</small>
             <small><i style="background: #ffa513"></i>Polymarket · TWAP 60 s</small>
             <small id="legacyPriceLegend"
@@ -789,7 +789,7 @@
           </div>
           <p id="btcStatus" class="section-note"></p>
           <p id="btcSource" class="section-note"></p>
-          <details class="probability-panel">
+          <details id="contractPanel" class="probability-panel">
             <summary>Contrato Up y puntuaciones del servidor</summary>
             <div class="chart-values">
               <div><small>Precio Up</small><strong id="marketPrice">—</strong></div>
@@ -2026,6 +2026,7 @@
       const marketChart = new MarketChart(el("chart"))
       const btcChart = new MarketChart(el("btcChart"), true)
       const flowMap = new FlowMap(el("network"))
+      let btcFeedUnavailable = false
       function chart(s) {
         const btc = s.btc ?? {},
           lastBtc = btc.quotes?.at(-1),
@@ -2068,9 +2069,18 @@
             ? "BTC actual: Polymarket / Chainlink TWAP 60 s. El LLM emite Up, Down o abstención; su puntuación se muestra en la escala del contrato."
             : "BTC actual: Polymarket / Chainlink TWAP 60 s. La estimación en dólares pertenece al modelo histórico archivado.",
         )
+        const feedIssue = s.focus === s.current && ["unconfigured", "error"].includes(btc.feed?.state)
         if (s.focus === s.current && btc.feed && btc.feed.state !== "ok")
           set("btcStatus", el("btcStatus").textContent + " · " + btc.feed.detail)
-        el("btcStatus").classList.toggle("attention", !!staleBtc || btc.feed?.state === "error")
+        el("btcStatus").classList.toggle("attention", !!staleBtc || feedIssue)
+        const btcVisible = !!lastBtc || priceForecast?.price != null
+        el("btcChart").style.display = btcVisible ? "block" : "none"
+        el("btcLegend").style.display = btcVisible ? "" : "none"
+        el("btcSource").style.display = btcVisible ? "" : "none"
+        const showContracts = feedIssue && !btcVisible && s.prices.length > 0
+        if (showContracts && !btcFeedUnavailable) el("contractPanel").open = true
+        btcFeedUnavailable = showContracts
+
         btcChart.update(s.brain ? { ...s, btc: { ...btc, forecast: null } } : s)
         const rows = s.prices,
           brain = s.brain?.decision,

@@ -47,26 +47,26 @@ class ReferenceTests(unittest.TestCase):
             finally: agent.ledger.close()
 
     def test_twap_rejects_wrong_source_symbol_window_and_stale_prices(self):
-        base={"topic":btc.TOPIC,"type":"update","payload":{
-            "symbol":"btc/usd","window_s":60,"timestamp":3001000,
-            "value":60000.125,"full_accuracy_value":"60000125000000000000000"}}
+        base={"v":1,"channel":btc.TOPIC,"payload":{
+            "symbol":"btcusd","source":"chainlink","window_seconds":60,"timestamp":3001000,
+            "value":60000.125,"full_accuracy_value":"60000.125"}}
         points=btc.twap_points(base,3005)
         self.assertEqual(points[0][:4],(3001,3005,60000.125,btc.QUOTE_SOURCE))
         self.assertEqual(points[0][4],"60000.125")
-        for changes in ({"symbol":"eth/usd"},{"window_s":30},{"value":1},
+        for changes in ({"symbol":"ethusd"},{"source":"pyth"},{"window_seconds":30},{"value":1},
                         {"timestamp":2700000},{"timestamp":3010000},
                         {"full_accuracy_value":"NaN"},{"full_accuracy_value":"1e999"}):
             self.assertEqual(btc.twap_points({**base,"payload":{**base["payload"],**changes}},3005),[])
-        self.assertEqual(btc.twap_points({**base,"topic":"crypto_prices_chainlink"},3005),[])
-        self.assertEqual(btc.twap_points({**base,"topic":"Yahoo"},3005),[])
+        self.assertEqual(btc.twap_points({**base,"channel":"price.crypto"},3005),[])
+        self.assertEqual(btc.twap_points({**base,"channel":"Yahoo"},3005),[])
 
     def test_snapshot_is_ordered_deduplicated_and_never_mixed_with_yahoo(self):
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/"paper.sqlite"
             agent=Agent(path)
             try:
-                message={"topic":btc.TOPIC,"type":"subscribe","payload":{
-                    "symbol":"btc/usd","window_s":60,"data":[
+                message={"v":1,"channel":btc.TOPIC,"snapshot":True,"payload":{
+                    "symbol":"btcusd","source":"chainlink","window_seconds":60,"data":[
                         {"timestamp":3002000,"value":60002},
                         {"timestamp":3001000,"value":60001}]}}
                 with agent.db:
@@ -87,27 +87,66 @@ class ReferenceTests(unittest.TestCase):
             agent=Agent(path)
             stop=Event()
             conn=Mock(connected=True)
-            conn.recv.side_effect=lambda: (stop.set() or json.dumps({"topic":btc.TOPIC,"type":"update",
-                "payload":{"symbol":"btc/usd","window_s":60,"timestamp":3001000,"value":60000}}))
+            frames = iter([
+                {"op":"authed","rid":"btc-auth"},
+                {"op":"subscribed","rid":"btc-twap","channel":btc.TOPIC},
+                {"v":1,"channel":btc.TOPIC,"payload":{"symbol":"btcusd","source":"chainlink",
+                    "window_seconds":60,"timestamp":3001000,"value":60000}},
+            ])
+
+            def recv():
+                frame = next(frames)
+                if frame.get("v") == 1:
+                    stop.set()
+                return json.dumps(frame)
+
+            conn.recv.side_effect = recv
+            config = dict(zip(btc.CREDENTIALS,("test-key","test-secret","test-passphrase","test-chainlink")))
             try:
                 # First failure uses the retry wait, then a genuine accepted message.
                 with patch("websocket.create_connection",side_effect=[websocket.WebSocketException(),conn]) as connect, \
                      patch("btc_reference.time.time",return_value=3002), \
                      patch.object(stop,"wait",return_value=False) as wait:
-                    btc.stream(path,stop)
+                    btc.stream(path,stop,config)
                 self.assertEqual(connect.call_count,2)
                 wait.assert_called_once_with(1)
                 self.assertNotIn("header",connect.call_args.kwargs)
                 self.assertEqual(connect.call_args.args,(btc.STREAM,))
-                sent=json.loads(conn.send.call_args_list[0].args[0])
-                self.assertEqual(sent["subscriptions"][0]["topic"],btc.TOPIC)
-                self.assertEqual(sent["subscriptions"][0]["filters"],'{"symbol":"btc/usd"}')
+                auth, subscription = [json.loads(call.args[0]) for call in conn.send.call_args_list]
+                self.assertEqual(auth["auth"],{"apiKey":"test-key","secret":"test-secret","passphrase":"test-passphrase"})
+                self.assertEqual(auth["chainlink_api_key"],"test-chainlink")
+                self.assertEqual(subscription["subscriptions"],[{"channel":btc.TOPIC,
+                    "filter":{"symbol":"btcusd","window_seconds":60,"provider":"chainlink"}}])
                 self.assertEqual(snapshot(path,3000)["btc"]["quotes"][0]["price"],60000)
                 state=snapshot(path,3000)["btc"]["feed"]
                 self.assertEqual(state["state"],"stopped")
                 self.assertEqual(state["last_ok"],3002)
                 conn.close.assert_called_once()
             finally: agent.ledger.close()
+
+    def test_missing_or_rejected_credentials_are_explained_without_leaking_values(self):
+        from threading import Event
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"paper.sqlite"
+            agent = Agent(path)
+            try:
+                config = dict.fromkeys(btc.CREDENTIALS,"private-fixture")
+                connection = Mock(connected=True)
+                connection.recv.return_value = json.dumps({"op":"error","code":"auth_invalid",
+                                                           "message":"private-fixture"})
+                with patch("websocket.create_connection",return_value=connection) as connect:
+                    btc.stream(path,Event())
+                    connect.assert_not_called()
+                    self.assertEqual(snapshot(path)["btc"]["feed"]["state"],"unconfigured")
+                    self.assertIn("Chainlink",snapshot(path)["btc"]["feed"]["detail"])
+                    btc.stream(path,Event(),config)
+                feed = snapshot(path)["btc"]["feed"]
+                self.assertEqual(feed["state"],"unconfigured")
+                self.assertIn("rechazó las credenciales",feed["detail"])
+                self.assertNotIn("private-fixture",feed["detail"])
+                connection.close.assert_called_once()
+            finally:
+                agent.ledger.close()
 
     def test_usd_forecast_uses_frozen_input_close_and_cannot_follow_new_prices(self):
         with tempfile.TemporaryDirectory() as folder:
