@@ -9,7 +9,7 @@ import statistics
 from threading import Lock
 import time
 
-REVISION = "evaluation-v3"
+REVISION = "evaluation-v4"
 _cache = OrderedDict()
 _lock = Lock()
 
@@ -117,6 +117,52 @@ def trading_scores(orders):
                 max_losing_streak=longest,mean_net_ci=block_interval([(r["settled_at"],float(r["pnl"])) for r in settled]))
 
 
+def opening_comparison(studies, records, scored, proposals, orders):
+    """Compara prompts y un filtro en sombra con los mismos llenados al vencimiento."""
+    groups = []
+    by_start = {r["start"]:r for r in records}
+    matched = defaultdict(set)
+    pair_for = {}
+    for row in scored:
+        start = row["start"]
+        study = studies.get(start)
+        if study:
+            pair = (start//600,by_start[start]["model"],study.get("format"),study.get("memory"))
+            matched[pair].add(study["arm"])
+            pair_for[start] = pair
+    for arm in ("base","ampliada"):
+        starts = {start for start,study in studies.items() if study.get("arm")==arm}
+        rows = [r for r in records if r["start"] in starts]
+        scores = [r for r in scored if r["start"] in starts]
+        groups.append(dict(arm=arm,requests=len(rows),on_time=sum(r["on_time"] for r in rows),
+            extra_time=sum(r["in_extra_time"] for r in rows),
+            data_complete=sum(all(value is not None for value in studies[s]["signals"]["values"].values()) for s in starts),
+            prediction=prediction_scores(scores),trading=trading_scores([o for o in orders if o["end"]-300 in starts]),
+            paired=prediction_scores([r for r in scores if len(matched[pair_for[r["start"]]])==2])))
+
+    phases = {"hasta_15":[], "de_15_a_30":[]}
+    for order in orders:
+        start = order["end"]-300
+        proposal = proposals.get(start,{})
+        shadow = proposal.get("value_shadow")
+        record = by_start.get(start)
+        if not shadow or not record:
+            continue
+        winner = record["official_side"]
+        comparable = {**order,"settled_at":record["labeled"] if winner else None,
+                      "pnl":str((Decimal(order["shares"]) if winner==order["outcome"] else Decimal(0))
+                                - Decimal(order["cost"])) if winner else None}
+        phase = "hasta_15" if proposal["now"]<=start+15 else "de_15_a_30"
+        phases[phase].append((shadow["decision"],comparable))
+    def compare(candidates):
+        eligible = [(decision,row) for decision,row in candidates if decision!="sin_muestra"]
+        return dict(candidates=len(candidates),warming=len(candidates)-len(eligible),
+                    matched=trading_scores([row for _,row in eligible]),
+                    filtered=trading_scores([row for decision,row in eligible if decision=="compraría"]))
+    return dict(prompts=groups,shadow=compare(phases["hasta_15"]+phases["de_15_a_30"]),
+                by_entry={phase:compare(candidates) for phase,candidates in phases.items()})
+
+
 def equity_scores(orders,cash):
     exposure = sum((Decimal(r["cost"]) for r in orders if r["settled_at"] is None),Decimal(0))
     settled = [r for r in orders if r["settled_at"] is not None and r["pnl"] is not None]
@@ -170,6 +216,7 @@ def evaluate(db,now=None):
     attempts = [dict(r) for r in db.execute("SELECT * FROM bet_attempts ORDER BY start")]
     orders = [dict(r) for r in db.execute("SELECT * FROM orders ORDER BY end,market_id")]
     proposals = {r[0]:decoded(r[1]) for r in db.execute("SELECT start,payload FROM audit_events WHERE kind='paper_proposal' ORDER BY id")}
+    studies = {r[0]:decoded(r[1]) for r in db.execute("SELECT start,payload FROM audit_events WHERE kind='opening_study' ORDER BY id")}
     # Referencia histórica estrictamente anterior, usando solo etiquetas publicadas.
     labels = sorted((r[0],r[1]) for r in db.execute("SELECT labeled,winner FROM forecasts WHERE winner IN ('Up','Down') AND labeled IS NOT NULL"))
     count=up=index=0
@@ -264,6 +311,7 @@ def evaluate(db,now=None):
                            **summarize(bucket["records"],bucket["attempts"],bucket["scored"],bucket["orders"])))
     cash=db.execute("SELECT cash FROM account WHERE id=1").fetchone()[0]
     return dict(revision=REVISION,overall=summarize(records,attempts,all_scored,remote_orders),groups=groups,
+                opening_study=opening_comparison(studies,records,all_scored,proposals,remote_orders),
                 portfolio=equity_scores(orders,cash),
                 note="Evaluación prospectiva descriptiva. No calibra ni modifica el LLM. Versiones comparadas en periodos distintos no prueban superioridad.")
 

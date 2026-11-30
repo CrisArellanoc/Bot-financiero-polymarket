@@ -24,3 +24,17 @@ test('Identifica las compras concentradas en un lado y conserva cocientes sin mu
  assert.match(f.flat(f.el('evalSides')),/— \(0\/0\)/)
  assert.match(f.flat(f.el('evalSides')),/-2.53 USD/)
 })
+
+test('Muestra el nuevo experimento y compara el filtro dentro de cada tramo',()=>{
+ const f=fixture(),s=data()
+ const prediction={classification_n:2,balanced_accuracy:.5,brier_common:.25,market_brier:.26}
+ const settled={orders:2,settled:2,wins:1,win_rate:.5,net:-.1}
+ const selected={orders:1,settled:1,wins:1,win_rate:1,net:2}
+ const group={requests:4,data_complete:3,on_time:3,extra_time:1,paired:prediction,trading:settled}
+ const segment={candidates:3,warming:1,matched:settled,filtered:selected}
+ s.opening_study={prompts:[group,group],by_entry:{hasta_15:segment,de_15_a_30:segment}}
+ f.render(s)
+ assert.match(f.flat(f.el('evalOpeningStudy')),/50.0% · N 2/)
+ assert.match(f.flat(f.el('evalValueShadow')),/100.0% \/ 50.0%/)
+ assert.match(f.flat(f.el('evalValueShadow')),/2.00 USD \/ -0.10 USD/)
+})

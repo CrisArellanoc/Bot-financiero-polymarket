@@ -821,6 +821,8 @@
           <p id="brainRationale" class="brain-note"></p>
           <small id="brainStatus"></small
           ><small>La puntuación Up del LLM no es una probabilidad calibrada.</small>
+          <small id="openingStudyStatus"></small>
+          <small id="valueShadowStatus"></small>
           <hr class="aside-rule" />
           <h3>Libro del próximo intervalo</h3>
           <p id="last"></p>
@@ -881,7 +883,7 @@
               </select></label
             >
           </div>
-          <p class="muted">En exploración, compara probabilidad-v2 y exploracion-v3 con la marca comparacion-v2 y el mismo sufijo de memoria. Revisa aperturas resueltas, acierto, Brier y cobertura. La variante memoria-v1 añade cinco casos anteriores.</p>
+          <p class="muted">Filtra por modelo y versión para ver el historial de cada prompt.</p>
           <p id="evaluationScope" class="muted"></p>
           <div class="metrics">
             <div class="metric">
@@ -897,6 +899,18 @@
               <small>Cobertura de señales</small><strong id="evalCoverage">—</strong>
             </div>
           </div>
+          <details>
+            <summary>Señales de Coinbase y filtro de valor</summary>
+            <p class="section-note">Experimento de exploración. La variante ampliada recibe señales de Coinbase y una referencia histórica de compra. El filtro en sombra usa las compras confirmadas y compara ambas políticas al vencimiento, sobre oportunidades con calibración disponible.</p>
+            <table class="eval-table">
+              <thead><tr><th>Comparación de prompts</th><th>Base</th><th>Ampliada</th></tr></thead>
+              <tbody id="evalOpeningStudy"></tbody>
+            </table>
+            <table class="eval-table">
+              <thead><tr><th>Filtro en sombra</th><th>Hasta 15 s</th><th>15 a 30 s</th></tr></thead>
+              <tbody id="evalValueShadow"></tbody>
+            </table>
+          </details>
           <div>
             <h3>Señales, compras y resultados por lado</h3>
             <table class="eval-table">
@@ -2356,6 +2370,26 @@
         set("evalMean", t.mean_net == null ? "—" : money(t.mean_net))
         set("evalCoverage", pct(c.signal_rate))
         set("evalDrawdown", port.settled ? pct(port.max_drawdown_pct) : "—")
+        const study = data.opening_study
+        if (study) {
+          const promptRows = [
+            ["Consultas / datos completos", g => g.requests + " / " + g.data_complete],
+            ["Válidas en 15 s / con plazo ampliado", g => g.on_time + " / " + g.extra_time],
+            ["Acierto balanceado · pares resueltos", g => pct(g.paired.balanced_accuracy) + " · N " + g.paired.classification_n],
+            ["Brier LLM / libro · pares resueltos", g => evalNumber(g.paired.brier_common, 3) + " / " + evalNumber(g.paired.market_brier, 3)],
+            ["Victorias / cerradas · cartera simulada", g => g.trading.wins + " / " + g.trading.settled],
+            ["Resultado neto · cartera simulada", g => g.trading.settled ? money(g.trading.net) : "—"],
+          ]
+          evalRows("evalOpeningStudy", promptRows.map(([label, value]) => [label, ...study.prompts.map(value)]))
+          const shadowRows = [
+            ["Compras candidatas / calibración pendiente", g => g.candidates + " / " + g.warming],
+            ["Compraría / comparables", g => g.filtered.orders + " / " + g.matched.orders],
+            ["Tasa de victorias · filtro / comparables", g => pct(g.filtered.win_rate) + " / " + pct(g.matched.win_rate)],
+            ["Neto al vencer · filtro / comparables", g => [g.filtered,g.matched].map(t => t.settled ? money(t.net) : "—").join(" / ")],
+          ]
+          evalRows("evalValueShadow", shadowRows.map(([label, value]) =>
+            [label, value(study.by_entry.hasta_15), value(study.by_entry.de_15_a_30)]))
+        }
         const sides = group.by_side
         if (sides) {
           const sideRows = [
@@ -2705,6 +2739,13 @@
         set("winner", f?.winner ? "Resolución oficial · " + f.winner : "")
         if (s.brain) {
           const view = remoteDecisionView(s.brain)
+          const study = s.brain.study, shadow = s.brain.value_shadow
+          set("openingStudyStatus", study ? study.arm === "ampliada"
+            ? "Variante ampliada · Coinbase y referencia previa enviados a Qwen"
+            : "Variante base · señales adicionales registradas para comparar" : "")
+          set("valueShadowStatus", shadow ? shadow.decision === "sin_muestra"
+            ? "Filtro en sombra · calibración pendiente (" + shadow.sample + "/" + shadow.minimum_sample + ")"
+            : "Filtro en sombra · " + shadow.decision + " · ventaja " + pct(Number(shadow.edge)) : "")
           set("signal", view.signal)
           set("brainRationale", view.rationale)
           set("brainStatus", view.timing)

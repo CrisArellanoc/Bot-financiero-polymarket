@@ -425,6 +425,14 @@ def snapshot(path, selected=None):
             brain = dict(status=brain_status[0],decision=decision,
                          attempt=next(iter(brain_attempt),None),
                          accepting=focus==current and time.time()<=focus+entry_window)
+            latest = db.execute("""SELECT kind,payload FROM audit_events
+                WHERE start=? AND kind IN ('opening_study','paper_proposal') ORDER BY id""",(focus,)).fetchall()
+            for kind,payload in latest:
+                data = json.loads(payload)
+                if kind == "opening_study":
+                    brain["study"] = data
+                elif "value_shadow" in data:
+                    brain["value_shadow"] = data["value_shadow"]
         attempts = rows("SELECT b.*,o.pnl AS settled_pnl,o.payout AS settled_payout,d.rationale FROM bet_attempts b LEFT JOIN brain_decisions d ON d.start=b.start LEFT JOIN orders o ON o.market_id=('btc-updown-5m-'||b.start) ORDER BY b.id DESC LIMIT 200")
         models = rows("SELECT n,ready,report FROM models ORDER BY n DESC LIMIT 1")
         if models:

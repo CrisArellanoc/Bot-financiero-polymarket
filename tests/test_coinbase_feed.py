@@ -46,7 +46,7 @@ class CoinbaseFeedTests(unittest.TestCase):
                     coinbase.stream(path,stop)
                 self.assertEqual(connect.call_args.args,(coinbase.STREAM,))
                 self.assertEqual(json.loads(ws.send.call_args.args[0]),
-                                 {"type":"subscribe","product_ids":["BTC-USD"],"channels":["ticker","heartbeat"]})
+                                 {"type":"subscribe","product_ids":["BTC-USD"],"channels":["ticker","heartbeat","matches"]})
                 data=snapshot(path,3000)["btc"]
                 self.assertEqual([q["price"] for q in data["spot_quotes"]],[60001.25,60002])
                 self.assertTrue(all(q["source"]==coinbase.SOURCE for q in data["spot_quotes"]))

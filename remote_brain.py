@@ -163,6 +163,10 @@ class RemoteBrain:
             schema["required"].remove("action")
         if evidence.get("modo") in ("paper","exploracion_paper"):
             instruction += OPENING_GUIDE
+        if "E7" in refs:
+            instruction += (" E6 aporta retornos, rango y volumen antes de abrir. E7 es una referencia estadística "
+                            "por banda del libro, previa y orientativa. Contrasta ambos con E0 y E1. "
+                            "Si falta una muestra, trátala como desconocida. E7 no es una orden ni incluye comisiones.")
         response = endpoint.chat(instruction,evidence,schema)
         if probability_first:
             if (not isinstance(response,dict) or set(response) != {"p_up","reason","refs"}

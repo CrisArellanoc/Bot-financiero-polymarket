@@ -8,6 +8,7 @@ import paper_audit as audit
 from paper_stake import capital_and_stake, size_for_budget
 from autonomy import number
 import opening_memory
+import opening_study
 import service_status
 import btc_reference
 import coinbase_feed
@@ -150,9 +151,21 @@ class RemoteAgent(live.Agent):
                                       trend_msg])
             if version == PROBABILITY_VERSION:
                 evidence["forecast_method"] = "probability_first"
+            study = None
             if self.exploration:
                 evidence["prompt_version"] += f"/comparacion-v2/entrada{self.entry_window_seconds}s"
-            version = opening_memory.add_context(self.db,start,x,evidence)
+                variant = opening_study.arm(start)
+                evidence["prompt_version"] += f"/{opening_study.EXPERIMENT}-{variant}"
+                signals = opening_study.indicators(self.db,start,quote)
+                advice = opening_study.prior_advice(self.db,start,x[0],x[1],live.LIMITS.minimum_net_edge)
+                study = dict(experiment=opening_study.EXPERIMENT,arm=variant,signals=signals,book_prior=advice,
+                             format=version)
+                if variant == "ampliada":
+                    evidence["mensajes"].extend((opening_study.describe(signals),opening_study.describe_advice(advice)))
+            version_prefix = evidence["prompt_version"]
+            version = opening_memory.add_context(self.db,start,x,evidence,paired=self.exploration)
+            if study is not None:
+                study["memory"] = version.removeprefix(version_prefix)
             hashed = audit.digest(evidence)
             requested_at=time.time()
             if requested_at > request_deadline:
@@ -169,6 +182,8 @@ class RemoteAgent(live.Agent):
                                 (requested_at,version,self.entry_window_seconds,start))
                 audit.append(self.db,start,"brain_request",dict(evidence=evidence,evidence_hash=hashed,
                              requested_at=requested_at,prompt_version=version,entry_window_seconds=self.entry_window_seconds))
+                if study is not None:
+                    audit.append(self.db,start,"opening_study",study)
                 self.emit(start,"Libro","LLM","Evidencia de apertura enviada al servidor",evidence_hash=hashed,datos=evidence)
             self.status("busy","LLM remoto analizando la apertura")
             service_status.teacher(self.db,"brain","busy")
@@ -218,6 +233,9 @@ class RemoteAgent(live.Agent):
             fill = size_for_budget(raw,book,limit,stake,allow_minimum=True)
             requested_stake = stake
             stake = number(fill['stake_budget'])
+            value_shadow = opening_study.value_filter(
+                self.db,start,self.brain.name,version_prefix,answer["p_up"],side,fill,live.LIMITS.minimum_net_edge
+            ) if study is not None else None
             proposal = dict(now=time.time(),start=start,end=start+300,book_time=ts,inputs_available_at=available,
                 shares=fill["shares"],p_win=str(probability),max_price=str(limit),total_costs_extra=fill["fees"],
                 min_order_size=str(max(number(book["min_order_size"]),number(raw["orderMinSize"]))),
@@ -227,10 +245,14 @@ class RemoteAgent(live.Agent):
                 entry_window_seconds=self.entry_window_seconds,
                 stake_fraction="0.03",stake_budget=str(stake),capital_basis=str(capital),
                 stake_policy="three_percent_or_minimum",fee_market={key:raw.get(key) for key in ("feesEnabled","feeSchedule","orderMinSize")})
+            if value_shadow is not None:
+                proposal["value_shadow"] = value_shadow
             with self.db:
                 self.db.execute("UPDATE bet_attempts SET capital=?,stake=?,outcome=? WHERE start=?",
                                 (str(capital),str(stake),side,start))
                 audit.append(self.db,start,"paper_proposal",proposal)
+                if value_shadow is not None:
+                    self.emit(start,"Riesgo","Monitor","Evaluación paralela del costo neto",**value_shadow)
             limits = replace(live.LIMITS,entry_deadline_seconds=self.entry_window_seconds,
                              max_order_cost=str(stake),require_net_edge=not self.exploration)
             result = self.ledger.buy(proposal,limits)

@@ -27,12 +27,14 @@ def historical_examples(db, start):
     return examples
 
 
-def add_context(db, start, x, evidence):
+def add_context(db, start, x, evidence, *, paired=False):
     examples = historical_examples(db,start)
     if len(examples)<MIN_HISTORY:
         return evidence["prompt_version"]
     # Bloques de dos aperturas: orden determinista independiente del resultado.
     slot = start//300
+    if paired:
+        slot //= 2
     flip = hashlib.sha256(f"memoria-v1/{slot//2}".encode()).digest()[0] % 2
     assisted = slot%2 == flip
     arm = "memoria" if assisted else "control"

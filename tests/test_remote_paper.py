@@ -90,6 +90,29 @@ class RemotePaperTests(unittest.TestCase):
   self.assertEqual(self.agent.ledger.cash,97)
   self.assertEqual(self.brain.decide.call_args.args[0]["modo"],"exploracion_paper")
   self.assertTrue(audit.export(self.path,3000)["receipts_verified"])
+
+ def test_expanded_opening_advises_qwen_in_one_call_and_archives_the_filter(self):
+  self.agent.exploration=True
+  with patch('opening_study.arm',return_value='ampliada'):
+   self.decide()
+  self.brain.decide.assert_called_once()
+  request=self.brain.decide.call_args.args[0]
+  messages={item['ref']:item['hecho'] for item in request['mensajes']}
+  self.assertIn("retorno 5 min",messages["E6"])
+  self.assertIn("Calibración previa",messages["E7"])
+  state=snapshot(self.path,3000)
+  self.assertEqual(state['brain']['study']['arm'],'ampliada')
+  self.assertEqual(state['brain']['value_shadow']['decision'],'sin_muestra')
+  self.assertEqual(state['brain']['attempt']['status'],'filled_paper')
+  self.assertTrue(audit.export(self.path,3000)['chain_verified'])
+
+ def test_control_archives_the_same_features_without_sending_them(self):
+  self.agent.exploration=True
+  with patch('opening_study.arm',return_value='base'):
+   self.decide()
+  payload=self.brain.decide.call_args.args[0]
+  self.assertFalse({'E6','E7'} & {item['ref'] for item in payload['mensajes']})
+  self.assertEqual(snapshot(self.path,3000)['brain']['study']['arm'],'base')
  def test_quote_uses_held_side_depth_after_cost_and_expires(self):
   from live_paper import record_contract_quote
   self.decide()
