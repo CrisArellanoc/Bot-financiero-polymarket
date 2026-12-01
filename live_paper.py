@@ -706,10 +706,13 @@ class Panel(BaseHTTPRequestHandler):
         except (BrokenPipeError,ConnectionResetError):
             pass
 
+    def page_html(self):
+        return Path(__file__).with_name("monitor.html").read_bytes()
+
     def do_GET(self):
         url = urlsplit(self.path)
         if url.path == "/":
-            payload = Path(__file__).with_name("monitor.html").read_bytes()
+            payload = self.page_html()
             mime = "text/html; charset=utf-8"
         elif url.path in ("/api/state","/api/audit"):
             try:

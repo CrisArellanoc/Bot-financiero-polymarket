@@ -1,0 +1,37 @@
+name: Verificación
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pruebas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements-lock.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Instalar dependencias
+        run: python -m pip install -r requirements-lock.txt
+      - name: Compilar Python y validar el notebook
+        run: |
+          python -m compileall -q *.py scripts tests
+          python -m json.tool Analisis_modelos_BTC.ipynb >/dev/null
+      - name: Probar el motor y la API local
+        run: python -m unittest discover -s tests -v
+      - name: Verificar la demo sin credenciales
+        run: python -m scripts.demo_paper --check
+      - name: Probar la interfaz
+        run: node --test tests/*.cjs
