@@ -100,6 +100,28 @@ def orderbook(view, side):
     return result
 
 
+def entry_book(view, side, deadline):
+    """Reconsulta una vez antes de dimensionar la compra con el libro definitivo."""
+    for attempt in range(2):
+        try:
+            result = orderbook(view, side)
+        except DataError as exc:
+            if attempt or "vencida o futura" not in str(exc) or time.time() >= deadline:
+                raise
+            continue
+        timestamp = result[3]
+        now = time.time()
+        ahead = timestamp - now
+        if 0 < ahead <= ml.CLOCK_TOLERANCE and timestamp <= deadline:
+            time.sleep(ahead)
+            now = time.time()
+        age = now - timestamp
+        if 0 <= age <= LIMITS.max_book_age_seconds:
+            return result
+        if attempt or now >= deadline:
+            raise DataError(f"Libro CLOB fuera de vigencia: antigüedad {age:.2f} s; máximo {LIMITS.max_book_age_seconds} s")
+
+
 def exit_quote_is_fresh(start, observed, ts, now):
     return start <= ts <= observed <= now < start+300 and now-ts <= LIMITS.max_book_age_seconds
 
@@ -347,7 +369,7 @@ class Agent:
                 _, view, raw = self.market_for(start)
                 must_be_open(view)
                 side, prob = ("Up", p) if p >= .5 else ("Down", 1-p)
-                book, top, _, ts = orderbook(view, side)
+                book, top, _, ts = entry_book(view, side, start+LIMITS.entry_deadline_seconds)
                 limit = number(prob) - number(LIMITS.minimum_net_edge)
                 with self.db:
                     self.emit(start, "CLOB", "Riesgo", "Libro ejecutable del resultado elegido",

@@ -26,6 +26,8 @@ def get_json(base, path, params=None):
     for attempt in range(3):
         try:
             request = Request(url, headers={"User-Agent": "BTC5mResearch/0.1", "Accept": "application/json"})
+            if base == CLOB and path == "/book":
+                request.add_header("Cache-Control", "no-cache")
             with urlopen(request, timeout=12) as response:
                 return json.load(response)
         except HTTPError as exc:

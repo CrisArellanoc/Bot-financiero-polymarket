@@ -233,7 +233,7 @@ class RemoteAgent(live.Agent):
             probability = number(answer["p_up"]) if side == "Up" else 1-number(answer["p_up"])
             _,view,raw = self.market_for(start)
             live.must_be_open(view)
-            book,top,_,ts = live.orderbook(view,side)
+            book,top,_,ts = live.entry_book(view,side,deadline)
             # Recalcular después de la consulta: liquidaciones anteriores pueden haber cambiado el capital.
             capital,stake = common_budget or capital_and_stake(self.db)
             from paper_db import uses_reserve
