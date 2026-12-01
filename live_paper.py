@@ -30,7 +30,7 @@ from remote_models import RemoteLaya, RemoteSupervisor, RemoteModelError
 from settings import load_settings
 from paper_stake import sale_fill, capital_and_stake, FRACTION, DUAL_FRACTION
 from autonomy import Limits, PaperLedger, number
-from market_history import iso, normalize_resolved
+from market_history import MissingResolutionStatus, RESOLUTION_PENDING, iso, normalize_resolved
 from polymarket_public import CLOB, GAMMA, DataError, get_json, inspect_book, inspect_market
 
 RULE_HASH = "485ceb1dabc4aa12fb42c76184563b7378f01e5de9ded73df049c0d191cd5ad1"
@@ -406,9 +406,14 @@ class Agent:
             try:
                 event, _, _ = self.market_for(start)
                 seen = time.time()
-                record = normalize_resolved(event, iso(seen))
+                try:
+                    record = normalize_resolved(event, iso(seen))
+                except MissingResolutionStatus as exc:
+                    clob_market = get_json(CLOB, "/markets/" + exc.condition_id)
+                    seen = time.time()
+                    record = normalize_resolved(event, iso(seen), clob_market=clob_market)
             except API_ERRORS as exc:
-                if str(exc) != "Mercado sin resolución final confirmada por Gamma":
+                if str(exc) != RESOLUTION_PENDING:
                     with self.db:
                         self.emit(start, "Gamma", "Resolución", str(exc))
                 continue
@@ -423,7 +428,8 @@ class Agent:
                         raise
             with self.db:
                 self.db.execute("UPDATE forecasts SET winner=?, labeled=? WHERE start=?", (winner, seen, start))
-                self.emit(start, "Gamma", "Entrenamiento", "Resultado oficial verificado", ganador=winner)
+                self.emit(start, "Gamma", "Entrenamiento", "Resultado oficial verificado",
+                          ganador=winner, confirmacion=record.get("finality_evidence", "Gamma"))
                 if order:
                     pnl = self.db.execute("SELECT pnl FROM orders WHERE market_id=?", (market,)).fetchone()[0]
                     self.emit(start, "Resolución", "Cartera", "Pago simulado contabilizado", pnl_neto=pnl)

@@ -10,6 +10,7 @@ import math
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+import re
 from urllib.error import HTTPError, URLError
 from polymarket_public import GAMMA, get_json, inspect_market, array, DataError
 
@@ -25,11 +26,39 @@ def parse_time(text):
     return value.timestamp()
 
 
-def normalize_resolved(event, observed_at):
+RESOLUTION_PENDING = 'Mercado sin resolución final confirmada por Gamma'
+
+
+class MissingResolutionStatus(DataError):
+    def __init__(self, condition_id):
+        super().__init__('Gamma omitió el estado final; falta corroboración de CLOB')
+        self.condition_id = condition_id
+
+
+def verify_clob_winner(market, condition_id, outcome_ids, winner):
+    if (not isinstance(market, dict) or market.get('condition_id') != condition_id
+            or market.get('closed') is not True or market.get('accepting_orders') is not False):
+        raise DataError('CLOB no confirma el cierre del mismo mercado')
+    tokens = market.get('tokens')
+    if not isinstance(tokens, list) or len(tokens) != 2:
+        raise DataError('CLOB no confirma los dos tokens del mercado')
+    expected = {(side, token_id, side == winner) for side, token_id in outcome_ids.items()}
+    observed = set()
+    for token in tokens:
+        if (not isinstance(token, dict) or not isinstance(token.get('outcome'), str)
+                or not isinstance(token.get('token_id'), str) or type(token.get('winner')) is not bool):
+            raise DataError('Indicador de ganador o token CLOB inválido')
+        observed.add((token['outcome'], token['token_id'], token['winner']))
+    if expected != observed:
+        raise DataError('El ganador o los tokens de CLOB discrepan de Gamma')
+
+
+def normalize_resolved(event, observed_at, *, clob_market=None):
     summary = inspect_market(event, event['slug'])
     market = next(m for m in event['markets'] if m.get('slug') == event['slug'])
-    if market.get('closed') is not True or market.get('umaResolutionStatus') != 'resolved':
-        raise DataError('Mercado sin resolución final confirmada por Gamma')
+    status = market.get('umaResolutionStatus')
+    if market.get('closed') is not True or status not in ('resolved', None):
+        raise DataError(RESOLUTION_PENDING)
     labels = array(market.get('outcomes'), 'outcomes')
     payouts = [float(x) for x in array(market.get('outcomePrices'), 'outcomePrices')]
     if len(payouts) != 2 or sorted(payouts) != [0.0, 1.0]:
@@ -49,7 +78,18 @@ def normalize_resolved(event, observed_at):
     observed = parse_time(observed_at)
     if not end <= closed <= observed:
         raise DataError('Cierre reportado prematuro o futuro')
-    return dict(slug=event['slug'], market_id=market['id'], condition_id=market['conditionId'],
+    condition_id = market['conditionId']
+    evidence = 'Gamma'
+    if status is None:
+        if not isinstance(condition_id, str) or not re.fullmatch(r'0x[0-9a-fA-F]{64}', condition_id):
+            raise DataError('Identificador de condición inválido para consultar CLOB')
+        if clob_market is None:
+            raise MissingResolutionStatus(condition_id)
+        verify_clob_winner(clob_market, condition_id, summary['outcome_ids'], winner)
+        evidence = 'Gamma + CLOB'
+
+    return dict(slug=event['slug'], market_id=market['id'], condition_id=condition_id,
+                finality_evidence=evidence,
                 start=iso(start), end=iso(end), reported_closed_at=iso(closed),
                 metadata_first_observed_at=observed_at, label_first_observed_at=observed_at,
                 price_to_beat=opening, final_price=final, target_price_difference=final-opening,

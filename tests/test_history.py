@@ -1,5 +1,5 @@
 import unittest
-from market_history import normalize_resolved
+from market_history import MissingResolutionStatus, normalize_resolved
 
 
 def event():
@@ -22,6 +22,37 @@ class HistoryTests(unittest.TestCase):
         e = event()
         e['markets'][0]['umaResolutionStatus'] = 'proposed'
         with self.assertRaises(ValueError): normalize_resolved(e, '1970-01-01T00:10:00Z')
+
+    def test_missing_gamma_status_requires_same_closed_clob_market(self):
+        sample = event()
+        entry = sample['markets'][0]
+        entry.pop('umaResolutionStatus')
+        entry['conditionId'] = condition_id = '0x' + 'a' * 64
+        observed = '1970-01-01T00:10:00Z'
+        with self.assertRaises(MissingResolutionStatus):
+            normalize_resolved(sample, observed)
+
+        confirmed = {
+            'condition_id': condition_id, 'closed': True, 'accepting_orders': False,
+            'tokens': [
+                {'outcome': 'Up', 'token_id': '20', 'winner': True},
+                {'outcome': 'Down', 'token_id': '10', 'winner': False},
+            ],
+        }
+        record = normalize_resolved(sample, observed, clob_market=confirmed)
+        self.assertEqual(record['outcome'], 'Up')
+        self.assertEqual(record['finality_evidence'], 'Gamma + CLOB')
+        for disagreement in (
+            {'closed': False}, {'accepting_orders': True}, {'condition_id': 'otro'},
+            {'tokens': [{**token, 'winner': not token['winner']} for token in confirmed['tokens']]},
+            {'tokens': [{**token, 'token_id': '30'} for token in confirmed['tokens']]},
+        ):
+            with self.subTest(disagreement=disagreement), self.assertRaises(ValueError):
+                normalize_resolved(sample, observed, clob_market={**confirmed, **disagreement})
+
+        entry['umaResolutionStatus'] = 'disputed'
+        with self.assertRaises(ValueError):
+            normalize_resolved(sample, observed, clob_market=confirmed)
 
     def test_mismatch_and_missing_prices(self):
         for metadata in ({'priceToBeat': 100, 'finalPrice': 99}, {}, {'priceToBeat': 100, 'finalPrice': float('nan')}):
