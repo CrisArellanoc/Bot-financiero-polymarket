@@ -329,7 +329,8 @@
         outline: none;
       }
       .network .module .soma {
-        fill: #577d40;
+        fill: url(#soma-light);
+        stroke-width: .65;
         stroke: #add680;
         transition: stroke 0.2s;
       }
@@ -345,12 +346,12 @@
         stroke-width: 1.3;
       }
       .network .aura {
-        fill: #94b9ff;
-        opacity: 0.035;
+        fill: url(#cell-aura);
+        opacity: .45;
         transition: opacity 0.2s;
       }
       .network .module.firing .aura {
-        opacity: 0.22;
+        opacity: 1;
       }
       .network .module.firing .dendrite {
         stroke: #82c8ad;
@@ -387,9 +388,12 @@
         border-top: 1px solid var(--line);
         padding-top: 10px;
       }
+      .network .bouton { fill: #c59e60; stroke: #fae9a4; stroke-width: .4; }
+      .network .firing .bouton { fill: #fff2b2; }
+      .network text { paint-order: stroke; stroke: #10191a; stroke-width: 3; stroke-linejoin: round; }
       .flow-edge {
         fill: none;
-        stroke: #354256;
+        stroke: #648267;
         stroke-width: 1.2;
       }
       .flow-selection {
@@ -660,7 +664,7 @@
         border-color: #705c3b;
       }
       .network .nuclear-envelope {
-        fill: #21364d;
+        fill: #a44624;
         fill-opacity: 0.65;
         stroke: #6e93b8;
         stroke-width: 0.7;
@@ -672,7 +676,7 @@
       }
       .network .cytoplasm {
         fill: none;
-        stroke: #52718f;
+        stroke: #ffe49c;
         stroke-width: 0.65;
         stroke-opacity: 0.45;
       }
@@ -899,7 +903,23 @@
               viewBox="0 0 1000 390"
               role="group"
               aria-label="Red de comunicación entre los módulos del bot"
-            ></svg>
+            >
+              <defs>
+                <radialGradient id="soma-light" cx="39%" cy="36%" r="67%">
+                  <stop stop-color="#fff4ab"/><stop offset=".18" stop-color="#efbb61"/>
+                  <stop offset=".45" stop-color="#a98637"/><stop offset=".76" stop-color="#557541"/>
+                  <stop offset="1" stop-color="#183f38"/>
+                </radialGradient>
+                <radialGradient id="cell-aura">
+                  <stop stop-color="#f4cb60" stop-opacity=".48"/><stop offset="1" stop-color="#90c873" stop-opacity="0"/>
+                </radialGradient>
+                <pattern id="neuropil" width="227" height="119" patternUnits="userSpaceOnUse" patternTransform="rotate(-9)">
+                  <path d="M-12 70 Q28 45 51 56 T120 42 Q155 24 176 36 T239 16 M52 56 Q71 63 86 84 T126 112 M167 34 Q190 50 196 65" fill="none" stroke="#547751" stroke-width=".6" opacity=".34"/>
+                  <path d="M13 19h1m39 46h1m57-59h2m44 90h1m37-20h2m-127 29h2" stroke="#70abb1" stroke-width="2" stroke-linecap="round" opacity=".33"/>
+                </pattern>
+              </defs>
+              <rect width="100%" height="100%" fill="url(#neuropil)" aria-hidden="true"/>
+            </svg>
           </div>
           <div id="flowSelection" class="flow-selection">
             <span class="muted">Selecciona un módulo o un mensaje para consultar sus datos.</span>
@@ -1569,7 +1589,7 @@
           }
           this.paths = {
             "market/monitor": "M160 80 C270 -15 940 30 840 250",
-            "coinbase/monitor": "M20 185 L14 185 L14 342 L910 342 L910 285",
+            "coinbase/monitor": "M20 185 C3 210 11 333 64 363 S371 346 503 363 S838 396 910 285",
             "market/book": "M160 87 C185 87 195 87 220 87",
             "book/model": "M360 87 C385 87 395 87 420 87",
             "book/laya": "M360 87 C395 87 385 187 420 187",
@@ -1578,24 +1598,14 @@
             "yahoo/yahooModel": "M160 287 C185 287 195 287 220 287",
             "yahooModel/supervisor": "M360 287 C395 287 375 227 640 227",
             "laya/supervisor": "M560 187 C600 187 600 227 640 227",
-            "market/training": "M20 87 L5 87 L5 365 L490 365 L490 315",
+            "market/training": "M20 87 C-3 105 7 278 15 327 S196 384 317 361 S460 357 490 315",
             "training/model": "M560 287 C600 287 600 87 560 87",
-            "market/wallet": "M90 60 L90 15 L910 15 L910 60",
+            "market/wallet": "M90 60 C137 1 249 9 355 21 S525 37 644 21 S853 -5 910 60",
             "supervisor/monitor": "M780 227 C810 227 810 257 840 257",
             "monitor/supervisor": "M840 270 C815 300 795 265 780 245",
           }
           this.edges = new Map()
           this.nodes = {}
-          const arrow = this.add("marker", {
-            id: "flow-arrow",
-            viewBox: "0 0 6 6",
-            refX: 6,
-            refY: 3,
-            markerWidth: 6,
-            markerHeight: 6,
-            orient: "auto",
-          })
-          arrow.append(this.element("path", { d: "M0 0 L6 3 L0 6 Z", fill: "#52637a" }))
           for (const key of Object.keys(this.paths)) this.edge(key)
           for (const [id, [x, y, label, subtitle]] of Object.entries(this.definitions)) {
             const group = this.add("g", {
@@ -1608,8 +1618,8 @@
             const dot = this.element("circle", {
               cx: 70,
               cy: 27,
-              r: 5,
-              fill: "#738397",
+              r: 2.3,
+              fill: "#c07437",
             })
             const sub = this.element(
               "text",
@@ -1622,17 +1632,23 @@
               },
               subtitle,
             )
-            // Silueta estable por módulo, con bifurcaciones de distinto alcance.
-            const twigs = []
-            const phase = id.charCodeAt(0) * .13 + id.length
-            for (let k = 0; k < 16; k++) {
-              const angle = k * Math.PI / 8 + .09 * Math.sin(k + phase)
-              const reach = .76 + .18 * Math.cos(phase + k * 3)
-              const pt = (r, offset = 0) => [
-                (70 + 72 * r * Math.cos(angle + offset)).toFixed(1),
-                (27 + 35 * r * Math.sin(angle + offset)).toFixed(1),
-              ].join(" ")
-              twigs.push(`M${pt(.17)} Q${pt(.42,.14)} ${pt(.63)} T${pt(reach,-.09)} M${pt(.63)} Q${pt(.72,.09)} ${pt(reach,.24)}`)
+            // La orientación de las prolongaciones permanece estable entre actualizaciones.
+            const tilt = 18 * Math.sin(x * .017 + y * .12)
+            const anatomy = this.element("g", { transform: `rotate(${tilt} 70 27)` })
+            anatomy.append(
+              this.element("path", {class: "dendrite", d:
+                "M2 15 C25 19 24 30 48 28 S65 28 70 27 M32 27 Q24 19 21 7 T9 -2 M21 9 Q14 8 7 2 M45 28 Q32 41 15 45 T2 54 M73 25 Q84 10 98 1 T115 -12 M92 5 Q90 -4 98 -13 M75 30 Q91 40 108 35 T139 37 M112 35 Q125 24 137 26 M59 31 Q57 45 43 51 T25 62"}),
+              this.element("path", {class: "filaments", d:
+                "M30 25 Q14 28 4 22 M24 15 Q29 7 23 -2 M17 44 Q13 37 4 34 M49 47 Q53 55 45 59 M105 -4 Q119 -1 126 -8 M107 36 Q116 46 129 45 M125 30 Q130 19 140 18"}),
+              this.element("path", {class: "soma", d:
+                "M29 26 C50 30 58 28 63 24 C71 20 83 8 94 4 C83 13 77 21 78 25 C80 33 95 36 108 35 C89 42 79 34 71 34 C65 33 57 42 48 49 C57 38 62 31 57 30 C49 29 39 31 29 26Z"}),
+              this.element("path", {class: "cytoplasm", d:
+                "M48 28 Q64 30 69 23 T84 12 M70 31 Q78 29 85 34 T99 36 M64 31 Q60 34 57 38"}),
+              this.element("ellipse", {class: "nuclear-envelope", cx:69, cy:27, rx:5.7, ry:3.7, transform:"rotate(-26 69 27)"}),
+              dot,
+            )
+            for (const [cx,cy] of [[9,-2],[15,45],[98,-13],[129,45],[140,18]]) {
+              anatomy.append(this.element("ellipse", {class:"bouton", cx, cy, rx:1.6, ry:1}))
             }
             group.append(
               this.element("rect", {
@@ -1644,21 +1660,7 @@
                 stroke: "none",
               }),
               this.element("circle", { class: "aura", cx: 70, cy: 27, r: 33 }),
-              this.element("path", {
-                class: "dendrite",
-                d: "M0 27 C18 23 31 32 48 27 M8 9 C20 18 29 13 48 22 M5 45 C23 34 35 43 48 32 M22 -2 C29 8 41 7 55 16 M20 56 C32 46 39 48 55 39 M18 18 L13 2 M31 17 L30 5 M17 36 L8 51 M33 38 L29 54 M43 12 L43 0 M43 45 L42 57 M71 5 C69 0 74 -3 77 -6 M92 27 C109 22 119 31 140 27 M111 27 C118 20 119 15 130 10 M123 27 C129 33 130 37 140 42 M125 14 L124 5 M132 34 L142 31",
-              }),
-              this.element("path", {class: "filaments", d: twigs.join(" ")}),
-              this.element("path", {
-                class: "soma",
-                d: "M47 27 C46 20 51 19 54 14 C57 9 64 13 69 9 C75 6 80 14 85 14 C91 15 89 21 93 25 C98 31 88 35 87 40 C86 46 78 41 73 45 C68 49 63 42 57 42 C51 43 53 35 48 33 C44 31 46 29 47 27 Z",
-              }),
-              this.element("path", {
-                class: "cytoplasm",
-                d: "M54 25 C54 16 62 16 65 18 M78 15 C86 16 88 22 85 26 M82 37 C75 42 66 40 62 36 M55 31 C53 35 56 38 59 37",
-              }),
-              this.element("circle", { class: "nuclear-envelope", cx: 70, cy: 27, r: 10 }),
-              dot,
+              anatomy,
               this.element(
                 "text",
                 {
@@ -1737,10 +1739,18 @@
             this.paths[key] =
               `M${a[0] + 140} ${a[1] + 27} C${a[0] + 170} ${a[1] + 27} ${b[0] - 30} ${b[1] + 27} ${b[0]} ${b[1] + 27}`
           }
+          const [sender, receiver] = key.split("/")
+          const [sx, sy] = this.definitions[sender], [tx, ty] = this.definitions[receiver]
+          const route = this.paths[key]
+          const [move, ax, ay] = /^M(-?[\d.]+) (-?[\d.]+)/.exec(route)
+          const [, bx, by] = /(-?[\d.]+) (-?[\d.]+)$/.exec(route)
+          const start = `M${sx+72} ${sy+27} Q${(sx+70+Number(ax))/2} ${sy+14} ${ax} ${ay}`
+          this.paths[key] = start + route.slice(move.length)
+            + ` Q${(tx+70+Number(bx))/2} ${Number(by)+10} ${tx+66} ${ty+27}`
           const line = this.add("path", {
             d: this.paths[key],
             class: "flow-edge",
-            "marker-end": "url(#flow-arrow)",
+
           })
           this.edges.set(key, line)
           return line
@@ -1769,7 +1779,8 @@
           const line = this.edge(key)
           line.style.stroke = "#82c8ad"
           const fired = [this.nodes[this.alias[event.source]], this.nodes[this.alias[event.target]]]
-          for (const module of fired) module.group.classList.add("firing")
+          fired[0].group.classList.add("firing")
+          if (this.motion.matches) fired[1].group.classList.add("firing")
           set(
             "flowStatus",
             (this.replaying ? "Reproduciendo · " : "Recibido · ") +
@@ -1778,13 +1789,16 @@
               event.target,
           )
           if (!this.motion.matches && !document.hidden) {
-            const dot = this.element("circle", { r: 4, fill: "#a0e7ce" })
+            const dot = this.element("circle", { r: 3, fill: "#fff1a9", stroke: "#e9b45e", "stroke-width": 1.3 })
             const movement = this.element("animateMotion", {
               dur: ".8s",
               path: this.paths[key],
               begin: "indefinite",
               fill: "freeze",
             })
+            movement.addEventListener("endEvent", () => {
+              if (this.particles.contains(dot)) fired[1].group.classList.add("firing")
+            }, {once:true})
             dot.append(movement)
             this.particles.append(dot)
             movement.beginElement?.()
@@ -1795,7 +1809,7 @@
             this.particles.replaceChildren()
             this.timer = null
             this.next()
-          }, 900)
+          }, 1050)
         }
         paintList() {
           const list = this.selection
