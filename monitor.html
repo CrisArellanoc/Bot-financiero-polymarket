@@ -313,14 +313,6 @@
       .network {
         min-width: 900px;
       }
-      .flow-scroll {
-        border-radius: 10px;
-        background: radial-gradient(ellipse at 45% 44%, #17291f, #0f191b 55%, #101820);
-        scrollbar-color: #465e52 #101820;
-      }
-      .network .module .dendrite { stroke: #9cbc72; stroke-linecap: round; }
-      .network .module .filaments { fill: none; stroke: #b4d97c; stroke-width: .75; opacity: .7; }
-      .network .module.firing .filaments { stroke: #d8ff99; opacity: 1; }
       .network text {
         font-family: Inter, "Segoe UI", sans-serif;
       }
@@ -329,8 +321,8 @@
         outline: none;
       }
       .network .module .soma {
-        fill: #577d40;
-        stroke: #add680;
+        fill: #151e2a;
+        stroke: #364357;
         transition: stroke 0.2s;
       }
       .network .module:hover .soma,
@@ -1622,18 +1614,6 @@
               },
               subtitle,
             )
-            // Silueta estable por módulo, con bifurcaciones de distinto alcance.
-            const twigs = []
-            const phase = id.charCodeAt(0) * .13 + id.length
-            for (let k = 0; k < 16; k++) {
-              const angle = k * Math.PI / 8 + .09 * Math.sin(k + phase)
-              const reach = .76 + .18 * Math.cos(phase + k * 3)
-              const pt = (r, offset = 0) => [
-                (70 + 72 * r * Math.cos(angle + offset)).toFixed(1),
-                (27 + 35 * r * Math.sin(angle + offset)).toFixed(1),
-              ].join(" ")
-              twigs.push(`M${pt(.17)} Q${pt(.42,.14)} ${pt(.63)} T${pt(reach,-.09)} M${pt(.63)} Q${pt(.72,.09)} ${pt(reach,.24)}`)
-            }
             const anatomy = this.element("g", {
               transform: "translate(70 27) scale(0.9) translate(-70 -27)",
             })
@@ -1643,7 +1623,6 @@
                 class: "dendrite",
                 d: "M0 27 C18 23 31 32 48 27 M8 9 C20 18 29 13 48 22 M5 45 C23 34 35 43 48 32 M22 -2 C29 8 41 7 55 16 M20 56 C32 46 39 48 55 39 M18 18 L13 2 M31 17 L30 5 M17 36 L8 51 M33 38 L29 54 M43 12 L43 0 M43 45 L42 57 M71 5 C69 0 74 -3 77 -6 M92 27 C109 22 119 31 140 27 M111 27 C118 20 119 15 130 10 M123 27 C129 33 130 37 140 42 M125 14 L124 5 M132 34 L142 31",
               }),
-              this.element("path", {class: "filaments", d: twigs.join(" ")}),
               this.element("path", {
                 class: "soma",
                 d: "M47 27 C46 20 51 19 54 14 C57 9 64 13 69 9 C75 6 80 14 85 14 C91 15 89 21 93 25 C98 31 88 35 87 40 C86 46 78 41 73 45 C68 49 63 42 57 42 C51 43 53 35 48 33 C44 31 46 29 47 27 Z",
