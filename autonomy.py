@@ -166,7 +166,7 @@ class PaperLedger:
                         verified = size_for_budget(proposal["fee_market"],
                             {"min_order_size": proposal["min_order_size"],
                              "asks": [dict(price=p,size=s) for p,s in proposal["asks"]]},
-                            proposal["max_price"],required,allow_minimum=not paper_db.uses_reserve(self.db),fraction=fraction)
+                            proposal["max_price"],required,allow_minimum=not paper_db.uses_reserve(self.db) or required <= number('1.50'),fraction=fraction)
                         required = number(verified["total_cost"]) if verified["minimum_adjusted"] else required
                         if number(proposal["shares"]) != number(verified["shares"]) or number(proposal["total_costs_extra"]) != number(verified["fees"]):
                             raise ValueError("El tamaño no coincide con el porcentaje o mínimo verificado")

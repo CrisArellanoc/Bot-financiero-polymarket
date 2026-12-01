@@ -243,7 +243,7 @@ class RemoteAgent(live.Agent):
             limit = probability-number(live.LIMITS.minimum_net_edge)
             if self.exploration:
                 limit = number(top['best_ask'])  # Únicamente liquidez al mejor precio observado.
-            fill = size_for_budget(raw,book,limit,stake,allow_minimum=not capped,fraction=self.fraction)
+            fill = size_for_budget(raw,book,limit,stake,allow_minimum=not capped or stake <= number('1.50'),fraction=self.fraction)
             requested_stake = stake
             stake = number(fill['stake_budget'])
             value_shadow = opening_study.value_filter(
