@@ -9,7 +9,7 @@ import time
 class Asset:
     symbol: str
     name: str
-    rule_hash: str
+    rule_hashes: tuple[str, ...]
 
     @property
     def prefix(self):
@@ -31,8 +31,16 @@ class Asset:
         return f"Coinbase Exchange · {self.symbol}/USD spot"
 
 
-BTC = Asset("BTC", "Bitcoin", "485ceb1dabc4aa12fb42c76184563b7378f01e5de9ded73df049c0d191cd5ad1")
-ETH = Asset("ETH", "Ethereum", "189561e0d8b49e0e5e14327991c6f6b124f1523ce8f58627d431aae9d155b39f")
+# Retener el texto anterior para leer y liquidar intervalos históricos.
+# El texto vigente explicita el TWAP de 60 s en ambos extremos.
+BTC = Asset("BTC", "Bitcoin", (
+    "485ceb1dabc4aa12fb42c76184563b7378f01e5de9ded73df049c0d191cd5ad1",
+    "86af274cb992872e7ca0c74288fdada598dd18918a88a65d8baa80399e9f5b5c",
+))
+ETH = Asset("ETH", "Ethereum", (
+    "189561e0d8b49e0e5e14327991c6f6b124f1523ce8f58627d431aae9d155b39f",
+    "748816f1acc3a4096ccd9078e12153a6415c0056c665385a3f950358d7beeb58",
+))
 
 
 @dataclass(frozen=True)

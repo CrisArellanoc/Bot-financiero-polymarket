@@ -1,7 +1,11 @@
 import copy
+from dataclasses import replace
+import hashlib
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
+import live_paper
+from paper_db import BTC, ETH
 from polymarket_public import DataError, inspect_market, inspect_book, get_json, GAMMA
 
 
@@ -14,6 +18,28 @@ def fixture():
 
 
 class PublicDataTests(unittest.TestCase):
+    def test_live_market_accepts_only_approved_texts_and_the_assets_twap_source(self):
+        descriptions = ("Regla anterior", "Regla vigente")
+        hashes = tuple(hashlib.sha256(rule.encode()).hexdigest() for rule in descriptions)
+        for asset in (BTC, ETH):
+            approved = replace(asset, rule_hashes=hashes)
+            event = fixture()
+            market = event["markets"][0]
+            event["slug"] = market["slug"] = asset.slug(0)
+            market["resolutionSource"] = asset.resolution_source
+            with self.subTest(asset=asset.symbol), patch.object(live_paper, "get_json", return_value=event):
+                for rule in descriptions:
+                    market["description"] = rule
+                    _, view, _ = live_paper.market_for(0, approved)
+                    self.assertEqual(view["description"], rule)
+                market["description"] = "Regla desconocida"
+                with self.assertRaises(DataError):
+                    live_paper.market_for(0, approved)
+                market["description"] = descriptions[-1]
+                market["resolutionSource"] = "https://example.invalid/spot"
+                with self.assertRaises(DataError):
+                    live_paper.market_for(0, approved)
+
     def test_maps_by_label_not_assumed_position(self):
         self.assertEqual(inspect_market(fixture(), "btc-updown-5m-0")["outcome_ids"], {"Down": "20", "Up": "10"})
 

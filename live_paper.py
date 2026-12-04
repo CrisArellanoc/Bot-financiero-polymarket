@@ -33,8 +33,6 @@ from autonomy import Limits, PaperLedger, number
 from market_history import MissingResolutionStatus, RESOLUTION_PENDING, iso, normalize_resolved
 from polymarket_public import CLOB, GAMMA, DataError, get_json, inspect_book, inspect_market
 
-RULE_HASH = "485ceb1dabc4aa12fb42c76184563b7378f01e5de9ded73df049c0d191cd5ad1"
-SOURCE = "https://data.chain.link/streams/btc-usd-twap-60s-streams"
 LIMITS = Limits("15", "30", "35", "0.03", "0.05", 12, 15)
 EXPLORATION_ENTRY_SECONDS = 30
 SHARES = Decimal(20)
@@ -70,7 +68,7 @@ def market_for(start, asset=paper_db.BTC):
     event = get_json(GAMMA, "/events/slug/" + asset.slug(start))
     view = inspect_market(event, asset.slug(start))
     digest = hashlib.sha256(view["description"].encode()).hexdigest()
-    if digest != asset.rule_hash or view["resolution_source"] != asset.resolution_source:
+    if digest not in asset.rule_hashes or view["resolution_source"] != asset.resolution_source:
         raise DataError(f"Las reglas {asset.symbol}/TWAP cambiaron y requieren revisión")
     raw = next(m for m in event["markets"] if m.get("slug") == view["slug"])
     return event, view, raw
